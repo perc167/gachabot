@@ -43,7 +43,7 @@ NAME = re.compile(r"^[-_\w]{1,32}$")
 TOP = [
     # gacha
     "w", "h", "m", "wa", "wg", "ha", "hg", "ma", "mg", "tu", "mu", "daily", "dk",
-    "rt", "us", "harem", "info", "divorce", "wish", "wishlist", "trade", "gift",
+    "rt", "us", "uc", "harem", "info", "divorce", "wish", "wishlist", "trade", "gift",
     "like", "profile", "top",
     # everyday
     "help", "snipe", "editsnipe", "afk", "userinfo", "serverinfo", "remind", "role",

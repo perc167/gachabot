@@ -465,6 +465,18 @@ class Cooldowns:
                               roll_resets=player["roll_resets"] - 1)
         return "used"
 
+    def use_claim_reset(self, guild_id: int, user_id: int) -> str:
+        """$uc: spend a claim reset banked from a vote. Returns "used",
+        "ready" (you can already claim, so it's kept) or "none"."""
+        player = self.db.get_player(guild_id, user_id)
+        if player["claim_resets"] <= 0:
+            return "none"
+        if self.claim_ready(guild_id, user_id)[0]:
+            return "ready"
+        self.db.update_player(guild_id, user_id, claim_ready_at=0,
+                              claim_resets=player["claim_resets"] - 1)
+        return "used"
+
     def rt_unlocked(self, guild_id: int, user_id: int) -> bool:
         return (self.db.has_feature(guild_id, "server_rt")
                 or perks.player_boosts(self.db, guild_id, user_id)

@@ -11,7 +11,9 @@ $votegiveaway  (owner) where the weekly winner is announced:
 
 A vote isn't tied to a server and karuda is per server, so a vote banks its
 reward and $vote pays it out wherever it's used. Weekend votes count double
-on top.gg, so they bank double here too.
+on top.gg, so the karuda banks double here too. As in Mudae, each vote also
+stocks a rolls reset ($us) and a claim reset ($uc); $us and $uc collect
+waiting votes themselves, so nobody has to run $vote first.
 
 Every vote is one entry in that week's draw: someone who votes every 12 hours
 has more chances than someone who voted once. Weeks run Monday to Monday,
@@ -121,8 +123,23 @@ class Votes(commands.Cog):
             self.conn.execute(
                 "UPDATE votes SET claimed_guild = ?, claimed_at = ?"
                 " WHERE user_id = ? AND claimed_at = 0", (guild_id, now, user_id))
-        self.bot.db.add_karuda(guild_id, user_id, amount)
+        db = self.bot.db
+        db.add_karuda(guild_id, user_id, amount)
+        # Mudae-style: every vote also stocks a rolls reset ($us) and a
+        # claim reset ($uc), kept until the player chooses to spend them.
+        player = db.get_player(guild_id, user_id)
+        db.update_player(guild_id, user_id,
+                         roll_resets=player["roll_resets"] + len(rows),
+                         claim_resets=player["claim_resets"] + len(rows))
         return amount
+
+    def collect(self, guild_id: int, user_id: int) -> int:
+        """Pay out any banked votes before a reset is spent. Returns how many
+        votes were collected."""
+        count = len(self.banked(user_id))
+        if count:
+            self.claim(guild_id, user_id)
+        return count
 
     def week_votes(self, week: int) -> list:
         start = week_start(week)
@@ -165,9 +182,11 @@ class Votes(commands.Cog):
             title="Thanks for voting for Paper! \U0001fa75",
             colour=GOLD,
             description=(
-                f"**{reward:,} karuda** is waiting for you"
+                f"**{reward:,} karuda**"
                 + (" (doubled for the weekend)" if weekend else "")
-                + ". Use `/vote` in any server to collect it there.\n\n"
+                + ", a **rolls reset** and a **claim reset** are waiting for you."
+                " Use `/vote`, `/us` or `/uc` in any server to collect them there,"
+                " then spend the resets whenever you like.\n\n"
                 f"\U0001f39f️ You have **{entries}** "
                 + ("entry" if entries == 1 else "entries")
                 + " in this week's giveaway. Vote again in 12 hours for another."))
@@ -269,18 +288,28 @@ class Votes(commands.Cog):
 
     @commands.command(name="vote", aliases=["topgg"])
     async def vote(self, ctx):
-        """Vote for Paper on top.gg: karuda for you, and an entry in the weekly giveaway."""
-        paid = self.claim(ctx.guild.id, ctx.author.id) if ctx.guild else 0
+        """Vote for Paper on top.gg: karuda, a rolls reset and a claim reset, plus a
+        giveaway entry."""
+        count = len(self.banked(ctx.author.id)) if ctx.guild else 0
+        paid = self.claim(ctx.guild.id, ctx.author.id) if count else 0
         week = week_of(time.time())
         entries = self.entries_of(ctx.author.id, week)
         lines = []
         if paid:
-            lines.append(f"\U0001f4b0 Collected **{paid:,} karuda** from your votes, here in"
+            lines.append(f"\U0001f4b0 Collected **{paid:,} karuda**, **{count}** rolls"
+                         f" reset{'s' if count != 1 else ''} and **{count}** claim"
+                         f" reset{'s' if count != 1 else ''} from your votes, here in"
                          f" **{discord.utils.escape_markdown(ctx.guild.name)}**.")
         elif self.banked(ctx.author.id):
-            lines.append("You have votes waiting: use this in a server to collect the karuda.")
-        lines.append(f"Each vote gives **{REWARD:,} karuda** (double on weekends) and an"
-                     " entry in the weekly giveaway. You can vote every 12 hours.")
+            lines.append("You have votes waiting: use this in a server to collect them.")
+        if ctx.guild:
+            player = self.bot.db.get_player(ctx.guild.id, ctx.author.id)
+            lines.append(f"\U0001f4e6 In stock: **{player['roll_resets']}** rolls resets"
+                         f" (`{ctx.prefix}us`) · **{player['claim_resets']}** claim resets"
+                         f" (`{ctx.prefix}uc`)")
+        lines.append(f"Each vote gives **{REWARD:,} karuda** (double on weekends), a rolls"
+                     " reset, a claim reset and an entry in the weekly giveaway. The resets"
+                     " are stored until you use them. You can vote every 12 hours.")
         lines.append(f"\U0001f39f️ Your entries this week: **{entries}** · draw"
                      f" <t:{week_start(week + 1)}:R>")
         embed = discord.Embed(title="Vote for Paper", colour=GOLD, description="\n\n".join(lines))

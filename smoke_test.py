@@ -1324,6 +1324,21 @@ async def main():
     check("$vote pays banked votes into the server it's used in, weekends double",
           paid == vt.REWARD * 4 and db.get_player(VG, VA)["karuda"] == karuda_before + paid)
     check("a vote pays out once", voter.claim(VG, VA) == 0 and not voter.banked(VA))
+    vplayer = db.get_player(VG, VA)
+    check("each vote stocks a rolls reset and a claim reset, Mudae style",
+          vplayer["roll_resets"] == 3 and vplayer["claim_resets"] == 3)
+    vcd = b.cooldowns
+    check("$uc keeps the reset while you can already claim",
+          vcd.use_claim_reset(VG, VA) == "ready"
+          and db.get_player(VG, VA)["claim_resets"] == 3)
+    vcd.start_claim_cooldown(VG, VA)
+    check("$uc spends a stored claim reset and opens the claim",
+          vcd.use_claim_reset(VG, VA) == "used" and vcd.claim_ready(VG, VA)[0]
+          and db.get_player(VG, VA)["claim_resets"] == 2)
+    voter.record(VA, False, now=monday + 310000)
+    check("$us/$uc collect a waiting vote first",
+          voter.collect(VG, VA) == 1 and db.get_player(VG, VA)["claim_resets"] == 3
+          and db.get_player(VG, VA)["roll_resets"] == 4 and voter.collect(VG, VA) == 0)
     for i in range(vt.BANK_LIMIT + 5):
         voter.record(VB, False, now=monday + 400000 + i * 100)
     check("only the newest votes stay banked",

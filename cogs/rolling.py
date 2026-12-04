@@ -227,9 +227,13 @@ def timer_lines(bot, guild_id: int, member, prefix: str, only=None) -> list:
         count = player["roll_resets"]
         parts["stock"] = (f"You have **{count}** rolls reset{'s' if count != 1 else ''}"
                           f" in stock (`{prefix}us`).")
+    if player["claim_resets"]:
+        count = player["claim_resets"]
+        parts["claimstock"] = (f"You have **{count}** claim reset{'s' if count != 1 else ''}"
+                               f" in stock (`{prefix}uc`).")
     parts["balance"] = f"Karuda: **{player['karuda']:,}**"
 
-    order = only or ("claim", "rolls", "daily", "grab", "dk", "rt", "stock",
+    order = only or ("claim", "rolls", "daily", "grab", "dk", "rt", "stock", "claimstock",
                      "balance")
     return [parts[key] for key in order if key in parts]
 
@@ -468,12 +472,14 @@ class Rolling(commands.Cog):
     @commands.command(name="us", aliases=["userolls", "rollreset", "rollsreset"])
     @commands.guild_only()
     async def us(self, ctx):
-        """Use a banked rolls reset from $daily."""
+        """Use a banked rolls reset from $daily or a vote."""
         gid, uid = ctx.guild.id, ctx.author.id
+        self.collect_votes(gid, uid)
         result = self.bot.cooldowns.use_reset(gid, uid)
         if result == "none":
             await ctx.send(f"You have no rolls resets in stock."
-                           f" `{ctx.prefix}daily` gives one every 20 hours.")
+                           f" `{ctx.prefix}daily` gives one every 20 hours, and"
+                           f" `{ctx.prefix}vote` one every 12.")
         elif result == "full":
             await ctx.send("Your rolls are already full. Roll first,"
                            " then use the reset.")
@@ -482,6 +488,29 @@ class Rolling(commands.Cog):
             stock = self.bot.db.get_player(gid, uid)["roll_resets"]
             await ctx.send(f"✅ Rolls reset: **{left}** to go"
                            f" ({stock} left in stock).")
+
+    def collect_votes(self, guild_id: int, user_id: int) -> int:
+        """Pay out votes waiting from top.gg here, so their resets are in stock."""
+        votes = self.bot.get_cog("Votes")
+        return votes.collect(guild_id, user_id) if votes else 0
+
+    @commands.command(name="uc", aliases=["useclaim", "claimstock"])
+    @commands.guild_only()
+    async def uc(self, ctx):
+        """Use a claim reset banked from voting for Paper."""
+        gid, uid = ctx.guild.id, ctx.author.id
+        self.collect_votes(gid, uid)
+        result = self.bot.cooldowns.use_claim_reset(gid, uid)
+        if result == "none":
+            await ctx.send(f"You have no claim resets in stock. Every"
+                           f" `{ctx.prefix}vote` on top.gg gives one, every 12 hours.")
+        elif result == "ready":
+            await ctx.send("You can already claim. Save the reset for when"
+                           " you can't.")
+        else:
+            stock = self.bot.db.get_player(gid, uid)["claim_resets"]
+            await ctx.send(f"✅ **{ctx.author.display_name}**, your claim is"
+                           f" reset ({stock} left in stock). Go get someone.")
 
     @commands.command(name="rt", aliases=["resetclaimtimer", "freeclaim"])
     @commands.guild_only()

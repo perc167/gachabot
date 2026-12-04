@@ -856,6 +856,8 @@ class Database:
             ("players", "roll_resets", "INTEGER NOT NULL DEFAULT 0"),
             ("players", "rolls_daily_at", "INTEGER NOT NULL DEFAULT 0"),
             ("players", "rt_ready_at", "INTEGER NOT NULL DEFAULT 0"),
+            # Claim resets banked from top.gg votes, spent with $uc.
+            ("players", "claim_resets", "INTEGER NOT NULL DEFAULT 0"),
         ):
             existing = {
                 row["name"]
@@ -2941,6 +2943,7 @@ class Database:
             "roll_resets",
             "rolls_daily_at",
             "rt_ready_at",
+            "claim_resets",
         }
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
