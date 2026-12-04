@@ -154,8 +154,10 @@ class Votes(commands.Cog):
 
     async def handle_webhook(self, authorization: str, payload: dict) -> int:
         """top.gg's POST. Returns the HTTP status to answer with."""
-        secret = os.getenv("TOPGG_WEBHOOK_SECRET", "")
-        if not secret or not hmac.compare_digest(authorization or "", secret):
+        # Stray spaces from pasting the secret into Railway or top.gg would
+        # otherwise turn away every vote; HTTP drops them from the header anyway.
+        secret = os.getenv("TOPGG_WEBHOOK_SECRET", "").strip()
+        if not secret or not hmac.compare_digest((authorization or "").strip(), secret):
             return 401
         try:
             user_id = int(payload["user"])
