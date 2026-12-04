@@ -1384,6 +1384,20 @@ async def main():
           and "Giveaway" in embed.title and embed.thumbnail.url == "https://cdn.example/a.png"
           and any(f.name.endswith("odds") for f in embed.fields)
           and view.children[0].url == vt.VOTE_URL)
+    vote_sent = []
+
+    async def vote_send(*args, **kwargs):
+        vote_sent.append(kwargs)
+
+    vote_ctx = NS(guild=NS(id=VG, name="Vote Town"),
+                               author=NS(id=VA), prefix="$", send=vote_send)
+    voter.record(VA, False)
+    await voter.vote.callback(voter, vote_ctx)
+    vembed = vote_sent[-1]["embed"] if vote_sent else None
+    check("$vote collects, shows the stock and when you can vote next",
+          vembed is not None and "Collected" in vembed.description
+          and "vote again" in vembed.description
+          and [f.name for f in vembed.fields][1].endswith("Your stock"))
     check("/vote is a top-level slash command",
           b.tree.get_command("vote") is not None
           and b.tree.get_command("votes") is None)

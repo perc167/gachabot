@@ -38,6 +38,7 @@ MONDAY = 4 * 86400    # 1970-01-01 was a Thursday; the 5th a Monday
 GOLD = 0xE5C55A
 TOPGG_BOT_ID = 1550497695582519418
 VOTE_URL = f"https://top.gg/bot/{TOPGG_BOT_ID}/vote"
+VOTE_EVERY = 12 * 3600  # top.gg lets each person vote this often
 DUPLICATE_WINDOW = 60  # top.gg retries; the same voter within this is one vote
 
 SCHEMA = """
@@ -294,29 +295,49 @@ class Votes(commands.Cog):
         giveaway entry."""
         count = len(self.banked(ctx.author.id)) if ctx.guild else 0
         paid = self.claim(ctx.guild.id, ctx.author.id) if count else 0
-        week = week_of(time.time())
+        current = time.time()
+        week = week_of(current)
         entries = self.entries_of(ctx.author.id, week)
-        lines = []
+        last = self.conn.execute("SELECT MAX(voted_at) FROM votes WHERE user_id = ?",
+                                 (ctx.author.id,)).fetchone()[0] or 0
+        next_vote = last + VOTE_EVERY
+
+        if next_vote > current:
+            status = f"⏳ You can vote again <t:{int(next_vote)}:R>."
+        else:
+            status = "✅ **You can vote right now!** Tap the button below."
         if paid:
-            lines.append(f"\U0001f4b0 Collected **{paid:,} karuda**, **{count}** rolls"
-                         f" reset{'s' if count != 1 else ''} and **{count}** claim"
-                         f" reset{'s' if count != 1 else ''} from your votes, here in"
-                         f" **{discord.utils.escape_markdown(ctx.guild.name)}**.")
+            status = (f"\U0001f4b0 **Collected!** +{paid:,} karuda, +{count} rolls"
+                      f" reset{'s' if count != 1 else ''} and +{count} claim"
+                      f" reset{'s' if count != 1 else ''}, here in"
+                      f" **{discord.utils.escape_markdown(ctx.guild.name)}**.\n" + status)
         elif self.banked(ctx.author.id):
-            lines.append("You have votes waiting: use this in a server to collect them.")
+            status = ("\U0001f4e5 You have votes waiting: use this in a server to"
+                      " collect them.\n" + status)
+
+        embed = discord.Embed(title="\U0001f5f3️  Vote for Paper", colour=GOLD,
+                              description=status)
+        embed.add_field(name="\U0001f381 Every vote", value=(
+            f"\U0001f4b0 **{REWARD:,}** karuda\n"
+            "\U0001f3b2 **1** rolls reset\n"
+            "\U0001f48d **1** claim reset\n"
+            "\U0001f39f️ **1** giveaway entry"))
         if ctx.guild:
             player = self.bot.db.get_player(ctx.guild.id, ctx.author.id)
-            lines.append(f"\U0001f4e6 In stock: **{player['roll_resets']}** rolls resets"
-                         f" (`{ctx.prefix}us`) · **{player['claim_resets']}** claim resets"
-                         f" (`{ctx.prefix}uc`)")
-        lines.append(f"Each vote gives **{REWARD:,} karuda** (double on weekends), a rolls"
-                     " reset, a claim reset and an entry in the weekly giveaway. The resets"
-                     " are stored until you use them. You can vote every 12 hours.")
-        lines.append(f"\U0001f39f️ Your entries this week: **{entries}** · draw"
-                     f" <t:{week_start(week + 1)}:R>")
-        embed = discord.Embed(title="Vote for Paper", colour=GOLD, description="\n\n".join(lines))
+            embed.add_field(name="\U0001f4e6 Your stock", value=(
+                f"\U0001f3b2 **{player['roll_resets']}** rolls · `{ctx.prefix}us`\n"
+                f"\U0001f48d **{player['claim_resets']}** claims · `{ctx.prefix}uc`"))
+        embed.add_field(name="\U0001f3c6 Weekly giveaway", value=(
+            f"\U0001f39f️ **{entries}** "
+            + ("entry" if entries == 1 else "entries")
+            + f"\n⏰ Draw <t:{week_start(week + 1)}:R>"))
+        if self.bot.user:
+            embed.set_thumbnail(url=self.bot.user.display_avatar.url)
+        embed.set_footer(text="Vote every 12 hours · weekend votes pay double karuda"
+                              " · resets keep until you use them")
         view = discord.ui.View()
-        view.add_item(discord.ui.Button(label="Vote on top.gg", emoji="\U0001f5f3️", url=VOTE_URL))
+        view.add_item(discord.ui.Button(label="Vote on top.gg", emoji="\U0001f5f3️",
+                                        url=VOTE_URL))
         await ctx.send(embed=embed, view=view)
 
     @commands.command(name="votes")
