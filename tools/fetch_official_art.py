@@ -1,45 +1,32 @@
-"""Collects official, solo art for the roster, so an album looks like the show.
+"""Collects solo art of each roster character, for their album.
 
+    python tools/fetch_official_art.py --top 100 --also Iris --out trial.json --tags trial_tags.json --preview trial.html
     python tools/fetch_official_art.py --top 5000
-    python tools/fetch_official_art.py --top 20000 --resume
+    python tools/fetch_official_art.py --top 5000 --resume
 
-The first extra-art pass (tools/fetch_extra_art.py) took the most popular
-fan art for each character, and fan art is exactly what it sounds like:
-group shots, comic strips, crossovers and styles that look nothing like the
-series. Players flipping through an album want the character as the show
-draws them. So this asks Danbooru for official_art only and then throws out
-anything that is not the character alone.
+A Danbooru character tag is only used when its parenthetical or most of its
+posts name the character's series, by the roster's title or the English and
+romaji titles AniList has. Popularity alone is never enough: that is how Fire
+Force's Iris got Pokemon's. No match means no extra art, and the AniList
+portrait stays.
 
-What survives the filter:
-  - rated general, so nothing a Discord channel would not want
-  - tagged solo, with no other character tagged beside them
-  - not a comic, collage, sketch, cover, crossover, cosplay or variant
-  - not a child post of something already taken, which is how the same
-    poster otherwise turns up twice
+Episode screenshots come first, then official art, then well liked fan art.
+Everything is rated general, solo, free of text and comics; art (not
+screenshots) must also be tall like a card.
 
-Frames from the episodes themselves come first, where the site has any -
-about fifteen thousand exist across every series there is, so most
-characters have none. The rest is official art ranked for the same look: a
-real background and a closer crop first, cut-outs on white last.
-
-Names are resolved through Danbooru's character tags, which are
-disambiguated (rem_(re:zero), makima_(chainsaw_man)) and, unlike the old
-site's, can be sorted by post count. A tag is only accepted if the posts'
-copyright tags or the tag's own parenthetical name the series, or if it is
-large and plainly the one meant.
-
-Output replaces data/character_art.json, keyed name + unit separator + series
-as before, and records which tag each character resolved to in
-data/character_art_tags.json so a later run can skip the lookup. The bot
-drops the old fan art and loads this on its next boot.
+Output replaces data/character_art.json, keyed name + unit separator + series,
+and records each resolved tag in data/character_art_tags.json. --resume trusts
+that file, so do not resume from one written by the older, looser matcher.
 """
 import argparse
+import html
 import io
 import json
 import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,9 +42,18 @@ UA = {"User-Agent": "gachabot-art/2.0 (official roster art for a Discord bot)"}
 
 # Danbooru allows far more than this. A long sweep should still be a quiet one.
 DELAY = 0.75
-PER_CHARACTER = 8
-FETCH = 100
-CANDIDATES = 3
+PER_CHARACTER = 20
+FETCH = 200
+# Same-named tags whose posts are read before giving up.
+CANDIDATES = 8
+
+# What fan art has to clear: liked by enough people. All art must be card-shaped.
+MIN_FAN_SCORE = 20
+MIN_WIDTH, MIN_HEIGHT, TALL = 500, 700, 1.2
+
+ANILIST = "https://graphql.anilist.co"
+TITLES_QUERY = """query ($ids: [Int]) { Page(perPage: 50) { characters(id_in: $ids) {
+  id media(sort: POPULARITY_DESC, perPage: 10) { nodes { title { romaji english } } } } } }"""
 
 EMBEDDABLE = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 
@@ -75,6 +71,7 @@ REJECT = {
     "novel_cover", "dvd_cover", "game_cover", "copyright_name", "logo",
     "watermark", "sample_watermark", "censored", "scan", "photo_(medium)",
     "real_life", "3d", "pixel_art", "chibi", "variant_set", "collage",
+    "ai-generated", "ai-assisted",
 }
 
 # A cut-out on white is a product render, not a picture of somebody in their
@@ -111,16 +108,6 @@ TEXTY = {"english_text", "japanese_text", "chinese_text", "korean_text",
 # re-uploaded - Makima's poster turned up twice as two unrelated posts.
 SAME_IMAGE_BITS = 6
 
-MIN_POSTS = 40
-DOMINANCE = 3
-
-STOPWORDS = {
-    "the", "and", "not", "season", "movie", "part", "final", "new", "next",
-    "story", "wo", "no", "ga", "ni", "wa", "de", "to", "kara", "made",
-    "anime", "manga", "series", "tv", "ova", "special", "specials",
-}
-
-
 def slug(text: str) -> str:
     text = re.sub(r"[^\w\s-]", " ", (text or "").lower())
     return "_".join(text.split())
@@ -135,9 +122,52 @@ def name_bases(name: str) -> list:
     return [forward] if forward == reverse else [forward, reverse]
 
 
-def series_tokens(series: str) -> set:
-    words = [w for w in slug(series).split("_") if len(w) >= 4]
-    return {w for w in words if w not in STOPWORDS}
+def title_words(text: str) -> list:
+    """A title or copyright tag as comparable words."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(c for c in text if not unicodedata.combining(c)).lower()
+    text = re.sub(r"['’]", "", re.sub(r"\([^)]*\)", " ", text))
+    return re.findall(r"[^\W_]+", text)
+
+
+def same_series(tag: str, titles) -> bool:
+    """Whole words from the start, never a loose substring: "fire" is not
+    "Fire Force". A franchise ("pokemon") covers its longer titles."""
+    have = title_words(tag)
+    for title in titles:
+        want = title_words(title)
+        if not have or not want:
+            continue
+        if "".join(have) == "".join(want):
+            return True
+        short, long = sorted((have, want), key=len)
+        if long[:len(short)] == short and len("".join(short)) >= 4:
+            return True
+    return False
+
+
+def anilist_titles(ids: list) -> dict:
+    """AniList character id -> every English and romaji title they appear in."""
+    out = {}
+    for start in range(0, len(ids), 50):
+        body = json.dumps({"query": TITLES_QUERY,
+                           "variables": {"ids": ids[start:start + 50]}}).encode()
+        request = urllib.request.Request(ANILIST, data=body, headers={
+            **UA, "Content-Type": "application/json"})
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(request, timeout=40) as response:
+                    found = json.loads(response.read())["data"]["Page"]["characters"]
+                break
+            except (OSError, ValueError, KeyError):
+                if attempt == 4:  # stop rather than record a false "no art"
+                    raise
+                time.sleep(15 * (attempt + 1))
+        for person in found:
+            out[person["id"]] = [t for node in person["media"]["nodes"]
+                                 for t in node["title"].values() if t]
+        time.sleep(2.1)  # AniList allows about 30 requests a minute
+    return out
 
 
 def get(path: str, tries: int = 4, **query):
@@ -154,24 +184,53 @@ def get(path: str, tries: int = 4, **query):
             if error.code >= 500 and attempt < tries - 1:
                 time.sleep(2 ** attempt)
                 continue
-            return []
-        except (urllib.error.URLError, TimeoutError, ConnectionError,
-                OSError, json.JSONDecodeError):
+            raise
+        except (OSError, json.JSONDecodeError):
             if attempt == tries - 1:
-                return []
+                raise
             time.sleep(2 ** attempt)
         finally:
             time.sleep(DELAY)
-    return []
+    # A failed request is not "no pictures": that once skipped Gojo's real tag.
+    raise OSError(f"still rate limited after {tries} tries: {path}")
+
+
+def aliased(base: str) -> dict:
+    """Old tag name -> the one Danbooru renamed it to, for names starting base.
+
+    A renamed tag keeps no posts of its own (yuuki_asuna is asuna_(sao) now),
+    and searching it returns posts carrying only the new name, so pick()
+    would drop every one of them."""
+    found = get("tag_aliases.json", **{
+        "search[antecedent_name_matches]": base + "*",
+        "search[status]": "active",
+        "limit": "200",
+    })
+    return {a["antecedent_name"]: a["consequent_name"] for a in found or []}
+
+
+def follow_aliases(tags: list, renamed: dict) -> list:
+    """(count, tag) list with every renamed tag swapped for its new name and
+    that name's post count. Left as it was, the old names all count 0 and tie,
+    which once picked gojou_satoru_(okkotsu_yuuta) over gojou_satoru."""
+    targets = sorted({renamed[name] for _count, name in tags if name in renamed})
+    counts = {}
+    if targets:
+        counts = {t["name"]: int(t.get("post_count") or 0) for t in get(
+            "tags.json", **{"search[name_comma]": ",".join(targets),
+                            "limit": "200"}) or []}
+    return [(counts.get(renamed[name], 0), renamed[name]) if name in renamed
+            else (count, name) for count, name in tags]
 
 
 def character_tags(base: str) -> list:
-    """(count, tag) for character tags named base or base_(something)."""
+    """(count, tag) for character tags named base or base_(something), under
+    their current names."""
     found = get("tags.json", **{
         "search[name_matches]": base + "*",
         "search[category]": "4",
         "search[order]": "count",
-        "limit": "20",
+        "limit": "200",
     })
     out = []
     for tag in found or []:
@@ -180,11 +239,15 @@ def character_tags(base: str) -> list:
             if name.endswith(("_(cosplay)", "_(male)", "_(female)")):
                 continue
             out.append((int(tag.get("post_count") or 0), name))
+    if any(count == 0 for count, _name in out):  # only renamed tags sit at 0
+        out = follow_aliases(out, aliased(base))
     return out
 
 
 def official_posts(tag: str) -> list:
-    return get("posts.json", tags=f"{tag} official_art", limit=str(FETCH)) or []
+    # rating:g in the search, or the page fills with posts pick() must drop.
+    return get("posts.json", tags=f"{tag} official_art rating:g",
+               limit=str(FETCH)) or []
 
 
 def screenshot_posts(tag: str) -> list:
@@ -194,18 +257,28 @@ def screenshot_posts(tag: str) -> list:
     the whole site holds about fifteen thousand of these across every series
     there is, so two characters in three have none at all.
     """
-    return get("posts.json", tags=f"{tag} anime_screenshot", limit=str(FETCH)) or []
+    return get("posts.json", tags=f"{tag} anime_screenshot rating:g",
+               limit=str(FETCH)) or []
 
 
-def confirms(tag: str, posts, wanted) -> bool:
-    """Does the tag's parenthetical, or the posts' copyrights, name the series?"""
-    if not wanted:
+def fan_posts(tag: str) -> list:
+    """The best liked pictures of them, whoever drew them."""
+    return get("posts.json", tags=f"{tag} order:score rating:g",
+               limit=str(FETCH)) or []
+
+
+def named_in_tag(tag: str, titles) -> bool:
+    return "(" in tag and same_series(tag[tag.find("(") + 1:tag.rfind(")")], titles)
+
+
+def confirms(tag: str, posts, titles) -> bool:
+    """Does the tag's parenthetical, or at least half the posts, name the series?"""
+    if named_in_tag(tag, titles):
         return True
-    inside = tag[tag.find("(") + 1:tag.rfind(")")] if "(" in tag else ""
-    if inside and any(token in inside for token in wanted):
-        return True
-    copyrights = " ".join(p.get("tag_string_copyright", "") for p in posts)
-    return any(token in copyrights for token in wanted)
+    hits = sum(any(same_series(c, titles)
+                   for c in p.get("tag_string_copyright", "").split())
+               for p in posts)
+    return bool(posts) and hits * 2 >= len(posts)
 
 
 def fingerprint(url: str):
@@ -225,8 +298,17 @@ def fingerprint(url: str):
     return sum(1 << i for i, value in enumerate(pixels) if value > mean)
 
 
-def pick(posts, tag: str, want: int) -> list:
-    """The usable images from a page of posts, best first."""
+def costume_of(other: str, tag: str) -> bool:
+    """asuna_(sao-alo) is yuuki_asuna in another outfit, not a second person."""
+    base, paren, _ = other.partition("_(")
+    return (bool(paren) and not other.endswith("_(cosplay)")
+            and set(base.split("_")) <= set(tag.split("_(")[0].split("_")))
+
+
+def pick(posts, tag: str, want: int, prints: list, min_score: int = 0,
+         tall: bool = True) -> list:
+    """The usable images from a page of posts, best first. `prints` carries
+    the fingerprints already taken, across all three sources."""
     chosen, taken = [], set()
     scored = []
     for post in posts:
@@ -239,7 +321,17 @@ def pick(posts, tag: str, want: int) -> list:
             continue
         # Only this character: a second character tag is a crossover, a
         # duo, or a variant like sakura_miku riding on hatsune_miku.
-        if people != [tag]:
+        if tag not in people or not all(p == tag or costume_of(p, tag)
+                                        for p in people):
+            continue
+        width = int(post.get("image_width") or 0)
+        height = int(post.get("image_height") or 0)
+        if int(post.get("score") or 0) < min_score:
+            continue
+        if tall and (width < MIN_WIDTH or height < MIN_HEIGHT
+                     or height < width * TALL):
+            continue
+        if not tall and width < 1000:  # a screenshot is wide, but not tiny
             continue
         url = post.get("large_file_url") or post.get("file_url") or ""
         if not url.lower().endswith(EMBEDDABLE):
@@ -252,7 +344,6 @@ def pick(posts, tag: str, want: int) -> list:
         scored.append((rank, int(post.get("score") or 0), post, url))
 
     scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    prints = []
     for _rank, _score, post, url in scored:
         # Variants of one image are parent and child posts. Keep the first
         # of each family and skip the rest.
@@ -280,44 +371,83 @@ SCREENSHOTS_ONLY = False
 
 
 def images_for_tag(tag: str, want: int) -> list:
-    """Screenshots first, then official art to fill the album up."""
-    found = pick(screenshot_posts(tag), tag, want)
+    """Screenshots, then official art, then fan art, until the album is full."""
+    prints = []
+    found = pick(screenshot_posts(tag), tag, want, prints, tall=False)
     if SCREENSHOTS_ONLY:
-        return found[:want]
-    if len(found) < want:
-        for url in pick(official_posts(tag), tag, want - len(found)):
-            if url not in found:
-                found.append(url)
+        return found
+    for source, floor in ((official_posts, 0), (fan_posts, MIN_FAN_SCORE)):
+        if len(found) >= want:
+            break
+        found += [url for url in pick(source(tag), tag, want - len(found),
+                                      prints, min_score=floor)
+                  if url not in found]
     return found[:want]
 
 
-def art_for(name: str, series: str, want: int, known_tag: str = "") -> tuple:
-    """(urls, tag) for one character. Empty when nothing clean exists."""
-    wanted = series_tokens(series)
-
-    if known_tag:
-        return images_for_tag(known_tag, want), known_tag
-
+def resolve_tag(name: str, titles) -> str:
+    """The character tag that is provably this series' one, or ""."""
     candidates = []
     for base in name_bases(name):
         candidates += character_tags(base)
-    if not candidates:
-        return [], ""
     candidates = sorted(set(candidates), reverse=True)
-
+    for _count, tag in candidates:
+        if named_in_tag(tag, titles):
+            return tag
     for _count, tag in candidates[:CANDIDATES]:
-        posts = official_posts(tag)
-        if posts and confirms(tag, posts, wanted):
-            return images_for_tag(tag, want), tag
+        if confirms(tag, get("posts.json", tags=tag, limit="100") or [], titles):
+            return tag
+    # "Anya Forger" is anya_(spy_x_family). A first name alone is only trusted
+    # when the tag itself names the series.
+    parts = slug(name).split("_")
+    if len(parts) > 1:
+        for _count, tag in sorted(character_tags(parts[0]), reverse=True):
+            if named_in_tag(tag, titles):
+                return tag
+    return ""
 
-    # The booru files the series under a title the roster does not carry -
-    # Maomao is kusuriya_no_hitorigoto, not The Apothecary Diaries. Accept the
-    # top tag only when it is big and nothing else of that name comes close.
-    top_count, top_tag = candidates[0]
-    runner_up = candidates[1][0] if len(candidates) > 1 else 0
-    if top_count >= MIN_POSTS and top_count >= max(1, runner_up) * DOMINANCE:
-        return images_for_tag(top_tag, want), top_tag
-    return [], ""
+
+def art_for(name: str, titles, want: int, known_tag: str = "") -> tuple:
+    """(urls, tag) for one character. Empty when nothing clean exists."""
+    # A tag saved before Danbooru renamed it finds posts that pick() refuses.
+    if known_tag:
+        known_tag = aliased(known_tag).get(known_tag, known_tag)
+    tag = known_tag or resolve_tag(name, titles)
+    return (images_for_tag(tag, want) if tag else []), tag
+
+
+def write_preview(path: str, rows, art, tags, key):
+    """One page to judge the albums by eye, bundled frames included."""
+    frames = {}
+    frames_path = os.path.join(ROOT, "data", "character_frames.json")
+    if os.path.exists(frames_path):
+        with io.open(frames_path, encoding="utf-8") as handle:
+            frames = json.load(handle)
+    assets = ("file:///" + os.path.join(ROOT, "assets", "characters")
+              .replace(os.sep, "/") + "/")
+
+    def img(url):
+        if url.startswith("local:"):
+            url = assets + url[len("local:"):]
+        return f'<img loading="lazy" src="{html.escape(url)}">'
+
+    out = ['<!doctype html><meta charset="utf-8"><title>Paper album trial</title>'
+           '<style>body{background:#15101f;color:#eee;font-family:sans-serif}'
+           'img{height:260px;margin:3px;border-radius:6px}</style>'
+           '<p>First picture in each row is the current AniList portrait.</p>']
+    for row in rows:
+        urls = art.get(key(row), [])
+        out.append(f'<h3>{html.escape(row["name"])} - '
+                   f'{html.escape(row.get("series") or "")} <small>'
+                   f'{html.escape(tags.get(key(row)) or "no match")} - '
+                   f'{len(urls)} new</small></h3>')
+        out.append(img(row.get("image_url") or ""))
+        out += [img(url) for url in urls]
+        if frames.get(key(row)):
+            out.append("<p>Existing episode frames:</p>")
+            out += [img(url) for url in frames[key(row)]]
+    with io.open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(out))
 
 
 def main():
@@ -336,6 +466,9 @@ def main():
                              " and re-filter their images, which skips two"
                              " lookups per character")
     parser.add_argument("--every", type=int, default=100)
+    parser.add_argument("--also", action="append", default=[],
+                        help="include every character with exactly this name")
+    parser.add_argument("--preview", help="write an HTML page of the albums")
     args = parser.parse_args()
 
     for stream in (sys.stdout, sys.stderr):
@@ -352,7 +485,7 @@ def main():
 
     rows = list(utils.iter_roster(ROSTER))
     rows.sort(key=lambda r: r.get("claim_rank") or 10 ** 9)
-    rows = rows[:args.top]
+    rows = rows[:args.top] + [r for r in rows[args.top:] if r["name"] in args.also]
 
     def key(row):
         return row["name"] + KEY_SEP + (row.get("series") or "")
@@ -389,11 +522,15 @@ def main():
     else:
         todo = [r for r in rows if key(r) not in art]
     print(f"{len(todo):,} to fetch of {len(rows):,} requested")
+    titles = {} if args.refilter else anilist_titles(
+        [r["anilist_id"] for r in todo if r.get("anilist_id")])
     started, found, images = time.time(), 0, 0
 
     for index, row in enumerate(todo, 1):
         try:
-            urls, tag = art_for(row["name"], row.get("series", ""),
+            urls, tag = art_for(row["name"],
+                                [row.get("series", "")]
+                                + titles.get(row.get("anilist_id"), []),
                                 args.per_character,
                                 known_tag=tags.get(key(row), "")
                                 if args.refilter else "")
@@ -402,14 +539,14 @@ def main():
             print(f"\nstopped; {len(art):,} saved")
             return 130
         except Exception as error:  # noqa: BLE001 - one character must not end a sweep
-            print(f"  {row['name']}: {type(error).__name__}")
-            urls, tag = [], ""
-
-        art[key(row)] = urls
-        tags[key(row)] = tag
-        if urls:
-            found += 1
-            images += len(urls)
+            # Left unrecorded, so --resume tries this one again.
+            print(f"  {row['name']}: failed, {type(error).__name__}: {error}")
+        else:
+            art[key(row)] = urls
+            tags[key(row)] = tag
+            if urls:
+                found += 1
+                images += len(urls)
 
         if index % args.every == 0 or index == len(todo):
             save()
@@ -420,8 +557,10 @@ def main():
                   f" {left / 3600:.1f}h left", flush=True)
 
     save()
+    if args.preview:
+        write_preview(args.preview, rows, art, tags, key)
     print(f"\n{len(art):,} characters, {sum(1 for v in art.values() if v):,}"
-          f" with official art, {sum(len(v) for v in art.values()):,} images")
+          f" with art, {sum(len(v) for v in art.values()):,} images")
     return 0
 
 

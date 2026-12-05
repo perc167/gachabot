@@ -65,6 +65,42 @@ async def main():
     check("level commands work outside the gacha channels",
           getattr(b.get_command("level").cog, "works_everywhere", False))
 
+    # The art collector once gave Fire Force's Iris Pokemon's pictures,
+    # because "fire" is also in pokemon_firered.
+    from tools import fetch_official_art as art
+    fire = ["Fire Force", "Enen no Shouboutai"]
+    check("art: another series' Iris is refused",
+          not art.same_series("pokemon_firered_and_leafgreen", fire)
+          and not art.confirms("iris_(pokemon)",
+                               [{"tag_string_copyright": "pokemon pokemon_bw"}], fire))
+    check("art: the right series is accepted",
+          art.same_series("en'en_no_shouboutai", fire)
+          and art.confirms("iris_(fire_force)", [], fire)
+          and art.same_series("pokemon", ["Pokémon: Black & White"]))
+    # Danbooru renamed gojou_satoru to gojo_satoru. The old names count 0, so
+    # they must be swapped for the new ones, counts and all, or Gojo gets no
+    # pictures and his Okkotsu-outfit tag wins the tie.
+    real_get = art.get
+    art.get = lambda path, **q: [{"name": "gojo_satoru", "post_count": 6801},
+                                 {"name": "gojo_satoru_(okkotsu_yuta)",
+                                  "post_count": 21}]
+    try:
+        followed = sorted(art.follow_aliases(
+            [(0, "gojou_satoru"), (0, "gojou_satoru_(okkotsu_yuuta)"),
+             (5, "gojou_satoru_(fan)")],
+            {"gojou_satoru": "gojo_satoru",
+             "gojou_satoru_(okkotsu_yuuta)": "gojo_satoru_(okkotsu_yuta)"}),
+            reverse=True)
+    finally:
+        art.get = real_get
+    check("art: a renamed tag is followed to its new name",
+          followed[0] == (6801, "gojo_satoru")
+          and (5, "gojou_satoru_(fan)") in followed, str(followed))
+    check("art: an outfit tag is the same person, a second character is not",
+          art.costume_of("asuna_(sao-alo)", "yuuki_asuna")
+          and not art.costume_of("sakura_miku", "hatsune_miku")
+          and not art.costume_of("kirito_(sao-alo)", "yuuki_asuna"))
+
     db = b.db
     cd = b.cooldowns
     GUILD, ALICE, BOB = 1, 100, 200
