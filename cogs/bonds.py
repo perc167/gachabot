@@ -228,6 +228,7 @@ class Bonds(commands.Cog):
         before = utils.value_with_keys(db, gid, character, rate)
         db.add_keys(gid, ctx.author.id, -1)
         new_level = db.raise_key_level(gid, character["id"])
+        ctx.did = True  # for the tutorial
         after = utils.value_with_keys(db, gid, character, rate)
 
         embed, art = utils.character_card(db, gid, character, show_owner=False)

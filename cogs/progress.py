@@ -139,6 +139,7 @@ class Progress(commands.Cog):
 
         db.add_karuda(gid, ctx.author.id, -price)
         db.raise_badge(gid, ctx.author.id, badge.key, target)
+        ctx.did = True  # for the tutorial
         earned = perks.effective(db, gid, ctx.author.id)
 
         gained = [f"**{perks.ROMAN[n - 1]}** {badge.describe(n)}"
@@ -174,7 +175,8 @@ class Progress(commands.Cog):
             "- Choose a different perk each time you build a floor",
             f"- The next floor is more expensive (+{perks.FLOOR_STEP:,} per floor,"
             f" {p}towervalue)",
-            f"- You can restart your tower and be refunded with {p}destroy",
+            f"- Restart your tower for a refund with {p}destroy (admins only, unless"
+            f" this server allows it)",
             f"- The construction might be infinite: if you manage to build the"
             f" {perks.PER_TOWER} floors, you can build an additional tower with lower"
             f" bonuses (the cost keeps increasing)",
@@ -252,9 +254,16 @@ class Progress(commands.Cog):
     @commands.command(name="destroy", aliases=["towerreset", "ktdestroy"])
     @commands.guild_only()
     async def destroy(self, ctx):
-        """Pull your whole tower down and get back every karuda it cost."""
+        """Pull your tower down for a full refund. Admins only unless enabled."""
         db = self.bot.db
         gid, uid = ctx.guild.id, ctx.author.id
+        # Off by default: build, tick the tutorial, refund would cost nothing.
+        if (not db.get_setting(gid, "member_destroy")
+                and not ctx.author.guild_permissions.manage_guild):
+            await ctx.send(
+                f"Only admins can use this here. An admin can open it to everyone"
+                f" with `{ctx.prefix}set member_destroy 1`.")
+            return
         rows = db.tower_floors_of(gid, uid)
         if not rows:
             await ctx.send("You haven't built anything yet.")
@@ -285,7 +294,7 @@ class Progress(commands.Cog):
         await ctx.send(embed=discord.Embed(
             title="Tower value",
             description=f"Your tower is level **{total}** and has cost **{spent:,}**"
-                        f" {self._icon()} (all of it back with `{ctx.prefix}destroy`).\n\n"
+                        f" {self._icon()}.\n\n"
                         f"Each level costs {perks.FLOOR_STEP:,} more than the last:\n{upcoming}",
             colour=config.CARD_COLOUR))
 

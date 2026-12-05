@@ -321,6 +321,7 @@ class Karuda(commands.Cog):
             return
         db.add_karuda(gid, ctx.author.id, -amount)
         total = db.add_karuda(gid, member.id, amount)
+        ctx.did = True  # for the tutorial
         await ctx.send(
             f"{ctx.author.mention} sent **{amount}** karuda to {member.mention}"
             f" (their total: {total})."

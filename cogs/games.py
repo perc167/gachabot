@@ -170,6 +170,7 @@ class Games(commands.Cog):
         payout = int(bet * multiplier)
         net = payout - bet
         total = db.add_karuda(gid, ctx.author.id, net)
+        ctx.did = True  # for the tutorial
 
         embed = discord.Embed(
             title=icons,
@@ -243,6 +244,7 @@ class Games(commands.Cog):
 
         db.add_karuda(gid, winner.id, bet)
         db.add_karuda(gid, loser.id, -bet)
+        ctx.did = True
         odds = 100 * (my_power if challenger_wins else their_power) / (
             my_power + their_power
         )

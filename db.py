@@ -847,6 +847,9 @@ class Database:
             ("players", "showcase_id", "INTEGER NOT NULL DEFAULT 0"),
             ("players", "tuto_step", "INTEGER NOT NULL DEFAULT 1"),
             ("players", "tuto_silent", "INTEGER NOT NULL DEFAULT 0"),
+            # The place in the rebuilt tutorial. A new column rather than
+            # tuto_step, so everybody starts it from chapter 1.
+            ("players", "quest_step", "INTEGER NOT NULL DEFAULT 1"),
             ("guild_premium", "trial_used", "INTEGER NOT NULL DEFAULT 0"),
             ("guild_premium", "tier", "TEXT NOT NULL DEFAULT 'premium'"),
             # Every message someone has sent, for the leaderboard.
@@ -2940,6 +2943,7 @@ class Database:
             "showcase_id",
             "tuto_step",
             "tuto_silent",
+            "quest_step",
             "roll_resets",
             "rolls_daily_at",
             "rt_ready_at",
@@ -3668,14 +3672,18 @@ class Database:
 
     # ---------- tutorial ----------
 
+    # Added to the stored step number, so rows left by the old tutorial (same
+    # numbers, same substep names) cannot pre-tick the rebuilt one.
+    QUEST_ROWS = 100
+
     def tuto_step(self, guild_id: int, user_id: int) -> int:
         player = self.get_player(guild_id, user_id)
-        if "tuto_step" not in player.keys():
+        if "quest_step" not in player.keys():
             return 1
-        return max(1, player["tuto_step"] or 1)
+        return max(1, player["quest_step"] or 1)
 
     def set_tuto_step(self, guild_id: int, user_id: int, step: int):
-        self.update_player(guild_id, user_id, tuto_step=max(1, step))
+        self.update_player(guild_id, user_id, quest_step=max(1, step))
 
     def tuto_silent(self, guild_id: int, user_id: int) -> bool:
         player = self.get_player(guild_id, user_id)
@@ -3695,7 +3703,8 @@ class Database:
                 "INSERT INTO tutorial_progress"
                 " (guild_id, user_id, step, substep, done_at)"
                 " VALUES (?, ?, ?, ?, ?)",
-                (guild_id, user_id, step, substep, int(time.time())),
+                (guild_id, user_id, step + self.QUEST_ROWS, substep,
+                 int(time.time())),
             )
         except sqlite3.IntegrityError:
             return False
@@ -3703,24 +3712,20 @@ class Database:
         return True
 
     def finished_substeps(self, guild_id: int, user_id: int, step: int) -> set:
+        """Substeps done. Keys starting "_" are markers (_paid, _skipped)."""
         return {
             row["substep"] for row in self.conn.execute(
                 "SELECT substep FROM tutorial_progress"
                 " WHERE guild_id = ? AND user_id = ? AND step = ?",
-                (guild_id, user_id, step),
+                (guild_id, user_id, step + self.QUEST_ROWS),
             ).fetchall()
         }
 
-    def tuto_done_count(self, guild_id: int, user_id: int) -> int:
-        return self.conn.execute(
-            "SELECT COUNT(*) AS c FROM tutorial_progress"
-            " WHERE guild_id = ? AND user_id = ?",
-            (guild_id, user_id),
-        ).fetchone()["c"]
-
     def reset_tutorial(self, guild_id: int, user_id: int) -> int:
+        # _paid stays, or a reset would let every reward be earned again.
         cur = self.conn.execute(
-            "DELETE FROM tutorial_progress WHERE guild_id = ? AND user_id = ?",
+            "DELETE FROM tutorial_progress WHERE guild_id = ? AND user_id = ?"
+            " AND substep != '_paid'",
             (guild_id, user_id),
         )
         self.conn.commit()
@@ -3732,9 +3737,9 @@ class Database:
         server - which is what $skiptuto is for."""
         row = self.conn.execute(
             "SELECT MAX(step) AS deepest FROM tutorial_progress"
-            " WHERE user_id = ?", (user_id,)
+            " WHERE user_id = ? AND substep = '_paid'", (user_id,)
         ).fetchone()
-        return bool(row and (row["deepest"] or 0) >= last_step)
+        return bool(row and (row["deepest"] or 0) >= last_step + self.QUEST_ROWS)
 
     # ---------- harem management ----------
 

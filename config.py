@@ -100,6 +100,10 @@ GUILD_SETTINGS = {
         100, 0, 100,
         "Percent of a character's value refunded on divorce",
     ),
+    "member_destroy": (
+        0, 0, 1,
+        "Members may $destroy their tower for a refund (0 = admins only)",
+    ),
     "price_rolls": (400, 10, 1000000, "Cost of a bundle of extra rolls"),
     "rolls_per_purchase": (5, 1, 50, "Rolls you get per bundle bought"),
     "price_claim_reset": (900, 10, 1000000, "Cost to clear your claim cooldown"),

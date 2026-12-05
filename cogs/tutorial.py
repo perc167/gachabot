@@ -53,30 +53,40 @@ class Tutorial(commands.Cog):
         db = self.bot.db
         entry = tutorial.step(step)
         wanted = {sub["key"] for sub in entry["substeps"]}
-        if not wanted <= db.finished_substeps(guild_id, user_id, step):
+        done = db.finished_substeps(guild_id, user_id, step)
+        if not wanted <= done:
             return False
 
-        await self._grant(channel, guild_id, user_id, entry["reward"])
         finished = step >= tutorial.TOTAL_STEPS
         db.set_tuto_step(guild_id, user_id, step if finished else step + 1)
+        if step > tutorial.MAIN_STEPS and "_skipped" in done:
+            earned = "No reward: a Pro tier with a skipped goal does not pay."
+        # finish_substep is False if the marker is there: paid already.
+        elif db.finish_substep(guild_id, user_id, step, "_paid"):
+            await self._grant(channel, guild_id, user_id, entry["reward"])
+            earned = f"You earned {tutorial.describe_reward(entry['reward'])}."
+        elif finished:
+            return False
+        else:
+            earned = "You were already paid for this one."
 
         embed = discord.Embed(
-            title=f"\U0001f389  Step {step} complete — {entry['title'].title()}",
-            description=f"You earned {tutorial.describe_reward(entry['reward'])}.",
+            title=f"\U0001f389  Step {step} complete — {entry['title']}",
+            description=earned,
             colour=db.get_pref(guild_id, "cardcolour", config.CARD_COLOUR),
         )
         if finished:
             embed.add_field(
                 name="That is all of it",
-                value="Every step, every challenge. There is nothing left for"
-                      " the tutorial to teach you.",
+                value="Every chapter and every Pro tier. There is nothing left"
+                      " for the tutorial to ask of you.",
                 inline=False,
             )
         else:
             following = tutorial.step(step + 1)
             embed.add_field(
                 name=f"Step {step + 1}",
-                value=following["title"].title(),
+                value=following["title"],
                 inline=False,
             )
             embed.set_footer(text=f"{config.PREFIX}tuto for what is next")
@@ -133,7 +143,10 @@ class Tutorial(commands.Cog):
                     )
                 except discord.HTTPException:
                     pass
-        if newly:
+        # Also without anything new: a step already complete (a failed payout,
+        # or a substep since removed) would otherwise never move on. The last
+        # step has nowhere to go, so it only pays when something is new.
+        if newly or step < tutorial.TOTAL_STEPS:
             await self._advance(ctx.channel, gid, user, step)
 
     @commands.Cog.listener()
@@ -146,6 +159,24 @@ class Tutorial(commands.Cog):
         except Exception:  # noqa: BLE001 - the tutorial must never eat a command
             pass
 
+    def _skippable(self, guild_id: int, user_id: int, step: int,
+                   done: set) -> list:
+        """Unfinished substeps this server makes impossible: the marked ones,
+        any whose commands it has switched off, and totals its limits are
+        too low for."""
+        db = self.bot.db
+        off = set(db.disabled_commands(guild_id))
+
+        def stuck(sub):
+            needed = sub["commands"] or sub.get("needs")
+            blocked = sub.get("blocked")
+            return bool(sub.get("skippable")
+                        or (needed and needed <= off)
+                        or (blocked and blocked(db, guild_id, user_id)))
+
+        return [sub for sub in tutorial.substeps_for(step)
+                if sub["key"] not in done and stuck(sub)]
+
     # ------------------------------------------------------------ commands
 
     def _render(self, ctx, number: int) -> discord.Embed:
@@ -157,15 +188,21 @@ class Tutorial(commands.Cog):
         done = db.finished_substeps(gid, user, number)
         current = db.tuto_step(gid, user)
 
-        lines = []
+        total = len(entry["substeps"])
+        ticked = sum(sub["key"] in done for sub in entry["substeps"])
+        filled = round(10 * ticked / total)
+        lines = [f"{'▰' * filled}{'▱' * (10 - filled)}  **{ticked}/{total}**"]
+        # Finished ones shrink to a line, so what is left to do stands out.
         for sub in entry["substeps"]:
-            mark = DONE if sub["key"] in done else TODO
-            body = sub["text"].format(p=prefix)
-            lines.append(f"{mark} **{sub['title']}**\n{body}")
+            if sub["key"] in done:
+                lines.append(f"{DONE} ~~{sub['title']}~~")
+            else:
+                body = sub["text"].format(p=prefix).replace("\n", "\n> ")
+                lines.append(f"{TODO} **{sub['title']}**\n> {body}")
 
         embed = discord.Embed(
-            title=f"Step {number} of {tutorial.TOTAL_STEPS}"
-                  f" — {entry['title'].title()}",
+            title=f"\U0001f4d8  Step {number} of {tutorial.TOTAL_STEPS}"
+                  f" — {entry['title']}",
             description="\n\n".join(lines)[:4000],
             colour=db.get_pref(gid, "cardcolour", config.CARD_COLOUR),
         )
@@ -182,11 +219,10 @@ class Tutorial(commands.Cog):
         elif number > current:
             embed.set_footer(text=f"Not reached yet · you are on step {current}")
         else:
-            left = len(entry["substeps"]) - len(done)
-            embed.set_footer(
-                text=(f"{left} substep(s) to go · they can be done in any order"
-                      if left else "All done — finishing now")
-            )
+            hint = f"Any order · {prefix}tuto to refresh"
+            if self._skippable(gid, user, number, done):
+                hint += f" · stuck? {prefix}skipsubstep"
+            embed.set_footer(text=hint)
         return embed
 
     @commands.command(name="tuto", aliases=["do", "tutorial", "howto"])
@@ -194,6 +230,10 @@ class Tutorial(commands.Cog):
     async def tuto(self, ctx, number: int = None):
         """The tutorial. `$tuto 3` re-reads an earlier step."""
         db = self.bot.db
+        if number is None:
+            # Claiming is a button, not a command, so look for it before
+            # drawing the page rather than showing it unticked.
+            await self.credit(ctx, "")
         current = db.tuto_step(ctx.guild.id, ctx.author.id)
 
         if number is None:
@@ -221,7 +261,10 @@ class Tutorial(commands.Cog):
         db = self.bot.db
         gid = ctx.guild.id
         step = db.tuto_step(gid, member.id)
-        done = db.tuto_done_count(gid, member.id)
+        done = sum(
+            sub["key"] in db.finished_substeps(gid, member.id, number)
+            for number in range(1, tutorial.TOTAL_STEPS + 1)
+            for sub in tutorial.substeps_for(number))
         finished = step >= tutorial.TOTAL_STEPS and not (
             set(s["key"] for s in tutorial.substeps_for(tutorial.TOTAL_STEPS))
             - db.finished_substeps(gid, member.id, tutorial.TOTAL_STEPS))
@@ -231,7 +274,7 @@ class Tutorial(commands.Cog):
             description=(
                 "Finished, every step." if finished else
                 f"On step **{step}** of {tutorial.TOTAL_STEPS} —"
-                f" *{tutorial.step(step)['title'].title()}*"
+                f" *{tutorial.step(step)['title']}*"
             ),
             colour=db.get_pref(gid, "cardcolour", config.CARD_COLOUR),
         )
@@ -243,7 +286,7 @@ class Tutorial(commands.Cog):
         embed.add_field(
             name="Main steps",
             value=f"{min(step, tutorial.MAIN_STEPS)} of {tutorial.MAIN_STEPS}"
-                  + ("\n*challenges after that*"
+                  + ("\n*now in the Pro tiers*"
                      if step > tutorial.MAIN_STEPS else ""),
             inline=True,
         )
@@ -254,17 +297,15 @@ class Tutorial(commands.Cog):
     async def skipsubstep(self, ctx):
         """Skip a substep this server makes impossible.
 
-        Only ever substeps marked skippable - the ones that need an unclaimed
-        character or a soulmate, which a quiet or fully-claimed server may not
-        be able to give you.
+        Only ones this server blocks (see _skippable). A Pro tier with a
+        skipped goal pays nothing.
         """
         db = self.bot.db
         gid = ctx.guild.id
         user = ctx.author.id
         step = db.tuto_step(gid, user)
         done = db.finished_substeps(gid, user, step)
-        blocked = [sub for sub in tutorial.substeps_for(step)
-                   if sub["key"] not in done and sub.get("skippable")]
+        blocked = self._skippable(gid, user, step, done)
         if not blocked:
             await ctx.send(
                 "Nothing on this step can be skipped — every one of them is"
@@ -273,6 +314,7 @@ class Tutorial(commands.Cog):
             return
         sub = blocked[0]
         db.finish_substep(gid, user, step, sub["key"])
+        db.finish_substep(gid, user, step, "_skipped")
         await ctx.send(f"Skipped **{sub['title'].title()}**.")
         await self._advance(ctx.channel, gid, user, step)
 
@@ -291,7 +333,7 @@ class Tutorial(commands.Cog):
     @commands.command(name="skiptuto")
     @commands.guild_only()
     async def skiptuto(self, ctx):
-        """Jump to the challenges, if you finished the tutorial elsewhere."""
+        """Jump to the Pro tiers, if you finished the tutorial elsewhere."""
         db = self.bot.db
         gid = ctx.guild.id
         user = ctx.author.id
@@ -305,19 +347,13 @@ class Tutorial(commands.Cog):
             )
             return
 
-        # Every step they are skipping is credited, so the rewards are not
-        # quietly lost for having done it once already.
-        paid = 0
+        # No reward and no _paid marker: nothing was earned on this server.
         for number in range(db.tuto_step(gid, user), tutorial.MAIN_STEPS + 1):
-            entry = tutorial.step(number)
-            for sub in entry["substeps"]:
+            for sub in tutorial.substeps_for(number):
                 db.finish_substep(gid, user, number, sub["key"])
-            await self._grant(ctx.channel, gid, user, entry["reward"])
-            paid += entry["reward"].get("karuda", 0)
         db.set_tuto_step(gid, user, tutorial.MAIN_STEPS + 1)
         await ctx.send(
-            f"Skipped to the challenges, and paid the **{paid:,}**"
-            f" {config.CURRENCY} you had already earned elsewhere."
+            "Skipped to the Pro tiers. Skipped chapters don't pay a reward."
         )
 
     @commands.command(name="resettuto", aliases=["tutoreset"])

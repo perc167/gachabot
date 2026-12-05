@@ -88,6 +88,7 @@ class Shop(commands.Cog):
         # Through grant_rolls, so a window turning over between paying and
         # counting cannot swallow what they just bought.
         left = self.bot.cooldowns.grant_rolls(gid, ctx.author.id, rolls)
+        ctx.did = True  # for the tutorial
         _left, reset_in = self.bot.cooldowns.rolls_left(gid, ctx.author.id)
         await ctx.send(
             f"{ctx.author.mention} bought **{rolls}** rolls for {cost:,}"
@@ -118,6 +119,7 @@ class Shop(commands.Cog):
 
         db.add_karuda(gid, ctx.author.id, -cost)
         db.update_player(gid, ctx.author.id, claim_ready_at=0)
+        ctx.did = True
         await ctx.send(
             f"{ctx.author.mention} paid {cost:,} {config.CURRENCY}."
             " You can claim again now."
@@ -145,6 +147,7 @@ class Shop(commands.Cog):
 
         db.add_karuda(gid, ctx.author.id, -cost)
         db.update_player(gid, ctx.author.id, extra_wish_slots=owned + 1)
+        ctx.did = True
         total = db.get_setting(gid, "wish_limit") + owned + 1
         await ctx.send(
             f"{ctx.author.mention} bought a wishlist slot for {cost:,}"

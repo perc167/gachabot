@@ -83,6 +83,7 @@ class Tea(commands.Cog):
             )
             return
 
+        ctx.did = True  # for the tutorial
         chosen = key
         if key == "mixtea":
             chosen = random.choice([k for k in TEAS if k != "mixtea"])
@@ -167,6 +168,7 @@ class Tea(commands.Cog):
             return
         db.add_karuda(gid, ctx.author.id, -price)
         held = db.add_item(gid, ctx.author.id, key, 1)
+        ctx.did = True
         await ctx.send(
             f"Bought {brew(key)} for **{price:,}** {config.CURRENCY}."
             f" You hold **{held}**. `{ctx.prefix}{key}` drinks it."

@@ -2771,10 +2771,13 @@ async def main():
     # 20j8. The tutorial: the data has to be real and the engine has to pay.
     import tutorial as tutomod
 
-    check("the tutorial has steps", tutomod.TOTAL_STEPS >= 15,
-          str(tutomod.TOTAL_STEPS))
-    check("there are challenge steps after the main ones",
-          tutomod.TOTAL_STEPS > tutomod.MAIN_STEPS)
+    check("the tutorial has 20 chapters and 10 Pro tiers",
+          (tutomod.MAIN_STEPS, tutomod.TOTAL_STEPS) == (20, 30),
+          str((tutomod.MAIN_STEPS, tutomod.TOTAL_STEPS)))
+    check("each Pro tier pays more than the one before",
+          all(tutomod.step(n)["reward"]["karuda"]
+              < tutomod.step(n + 1)["reward"]["karuda"]
+              for n in range(tutomod.MAIN_STEPS + 1, tutomod.TOTAL_STEPS)))
 
     unreal, dupes, unchecked = [], [], []
     for number in range(1, tutomod.TOTAL_STEPS + 1):
@@ -2792,6 +2795,12 @@ async def main():
     check("every tutorial substep names real commands", not unreal,
           ", ".join(unreal[:6]))
     check("substep keys are unique inside a step", not dupes, ", ".join(dupes))
+    # Ordinary members can't run these (or, for destroy, shouldn't).
+    asked = {name for n in range(1, tutomod.TOTAL_STEPS + 1)
+             for sub in tutomod.substeps_for(n) for name in sub["commands"]}
+    barred = asked & {"set", "togglegames", "togglewestern", "toggleirl",
+                      "disablelist", "destroy"}
+    check("the tutorial never needs Manage Server", not barred, str(barred))
 
     # Two substeps in one step that the same single command satisfies would
     # both tick off at once, which makes one of them a lie.
@@ -2855,17 +2864,29 @@ async def main():
     check("silent mode toggles",
           tdb.set_tuto_silent(GUILD, ALICE, True)
           and tdb.tuto_silent(GUILD, ALICE))
+    tdb.finish_substep(GUILD, ALICE, 1, "_paid")
     check("a reset puts them back to the start",
           tdb.reset_tutorial(GUILD, ALICE) > 0
           and tdb.tuto_step(GUILD, ALICE) == 1
-          and tdb.finished_substeps(GUILD, ALICE, 1) == set())
+          and tdb.finished_substeps(GUILD, ALICE, 1) == {"_paid"})
+    check("a reset cannot be used to get paid twice",
+          not tdb.finish_substep(GUILD, ALICE, 1, "_paid"))
+    tdb.set_setting(GUILD, "max_marriages", 5)
+    own20 = next(s for s in tutomod.substeps_for(16) if s["key"] == "own20")
+    pay = next(s for s in tutomod.substeps_for(16) if s["key"] == "pay")
+    refused = type("Ctx", (), {})()
+    paid = type("Ctx", (), {"did": True})()
+    check("a refused command does not tick a spend goal",
+          not pay["wants"](refused) and pay["wants"](paid))
+    check("a total above the harem cap counts as blocked",
+          own20["blocked"](tdb, GUILD, ALICE))
 
     # Only the ones a quiet server can genuinely block are skippable.
     skippable = [sub["key"] for n in range(1, tutomod.TOTAL_STEPS + 1)
                  for sub in tutomod.substeps_for(n) if sub.get("skippable")]
-    check("some substeps can be skipped when a server cannot offer them",
-          len(skippable) >= 2, str(skippable))
-    check("challenge substeps cannot be skipped",
+    check("only claiming and two-player goals can always be skipped",
+          skippable == ["claim", "gift", "trade", "pay", "duel"], str(skippable))
+    check("Pro substeps cannot be skipped freely",
           not any(sub.get("skippable")
                   for n in range(tutomod.MAIN_STEPS + 1, tutomod.TOTAL_STEPS + 1)
                   for sub in tutomod.substeps_for(n)))
@@ -3697,6 +3718,9 @@ async def main():
     db.add_karuda(TW, CLIMBER, 15000)
     db.build_floor(TW, CLIMBER, 1, 2, 5000)
     db.build_floor(TW, CLIMBER, 1, 6, 10000)
+    check("$destroy is admins only until a server opens it",
+          config.GUILD_SETTINGS["member_destroy"][0] == 0
+          and db.get_setting(TW, "member_destroy") == 0)
     check("$destroy refunds every karuda and every perk",
           db.destroy_tower(TW, CLIMBER) == (2, 15000)
           and db.get_player(TW, CLIMBER)["karuda"] == 15000

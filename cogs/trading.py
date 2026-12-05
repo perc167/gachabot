@@ -83,6 +83,7 @@ class Trading(commands.Cog):
             return
 
         db.transfer(gid, character["id"], member.id)
+        ctx.did = True  # for the tutorial
         db.remove_wish(gid, member.id, character["id"])
         await ctx.send(
             f"**{character['name']}** now belongs to {member.mention}."
@@ -211,6 +212,7 @@ class Trading(commands.Cog):
 
         db.transfer(gid, mine["id"], member.id)
         db.transfer(gid, theirs["id"], ctx.author.id)
+        ctx.did = True
         db.remove_wish(gid, member.id, mine["id"])
         db.remove_wish(gid, ctx.author.id, theirs["id"])
         await ctx.send(
