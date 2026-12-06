@@ -34,7 +34,8 @@ class NoteModal(discord.ui.Modal, title="Note"):
     )
 
     def __init__(self, db, guild_id, user_id, character):
-        super().__init__()
+        # $note waits on this box; a closed box must not hold it forever.
+        super().__init__(timeout=300)
         self.db = db
         self.guild_id = guild_id
         self.user_id = user_id
@@ -63,15 +64,15 @@ class NoteButton(discord.ui.View):
         self.guild_id = guild_id
         self.user_id = user_id
         self.character = character
+        self.modal = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id == self.user_id
 
     @discord.ui.button(label="Write the note", style=discord.ButtonStyle.primary)
     async def write(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(
-            NoteModal(self.db, self.guild_id, self.user_id, self.character)
-        )
+        self.modal = NoteModal(self.db, self.guild_id, self.user_id, self.character)
+        await interaction.response.send_modal(self.modal)
         self.stop()
 
 
@@ -344,14 +345,20 @@ class Harem(commands.Cog):
 
         if args and "|" in args:
             name, _, text = args.partition("|")
-            character = db.find_character_by_name(name.strip())
-            if not character:
-                await ctx.send(f"No character matching `{name.strip()}`.")
+            name = name.strip()
+            # Only your own: a shared name ("Asuna") must not land on someone else's.
+            rows = [row for row in db.find_characters_by_name(name, guild_id=gid)
+                    if db.owner_of(gid, row["id"]) == ctx.author.id]
+            if not rows:
+                await ctx.send(f"You do not own anyone matching `{name}`.")
                 return
-            if db.set_note(gid, character["id"], ctx.author.id, text.strip()[:200] or None):
-                await ctx.send(f"Note set on **{character['name']}**.")
-            else:
-                await ctx.send(f"You do not own **{character['name']}**.")
+            character = await choose_character(
+                ctx, rows, "Which one?", config.CARD_COLOUR
+            )
+            if not character:
+                return
+            db.set_note(gid, character["id"], ctx.author.id, text.strip()[:200] or None)
+            await ctx.send(f"Note set on **{character['name']}**.")
             return
 
         rows = db.harem(gid, ctx.author.id)
@@ -373,10 +380,14 @@ class Harem(commands.Cog):
 
         # The picker already used up its interaction, so the modal needs a
         # fresh one: one button, which opens the box.
+        button = NoteButton(db, gid, ctx.author.id, view.chosen)
         await ctx.send(
-            f"Writing a note for **{view.chosen['name']}**.",
-            view=NoteButton(db, gid, ctx.author.id, view.chosen),
+            f"Writing a note for **{view.chosen['name']}**.", view=button
         )
+        # Stay running until the box is sent: the tutorial counts notes when
+        # the command finishes, and it used to finish before the note existed.
+        if not await button.wait() and button.modal:
+            await button.modal.wait()
 
     @commands.command(name="top", aliases=["lb", "topserv", "ts"])
     @commands.guild_only()

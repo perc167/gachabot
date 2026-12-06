@@ -1751,6 +1751,19 @@ async def main():
         check(f"harem order '{order}'", isinstance(rows, list) and len(rows) == 1)
     check("note set", db.set_note(GUILD, second["id"], BOB, "best girl"))
     check("note stored", db.harem(GUILD, BOB)[0]["note"] == "best girl")
+    note_said = []
+
+    async def note_send(text=None, **kwargs):
+        note_said.append(text or "")
+
+    harem_cog = b.get_cog("Harem")
+    for who in (ALICE, BOB):
+        await harem_cog.note.callback(harem_cog, NS(
+            guild=NS(id=GUILD), author=NS(id=who), send=note_send, prefix="$"),
+            args=f"{second['name']} | mine now")
+    check("$note name | text only writes on your own characters",
+          note_said[0].startswith("You do not own") and note_said[1].startswith("Note set")
+          and db.harem(GUILD, BOB)[0]["note"] == "mine now", str(note_said))
     # $c: the claimer's pick leads the card and the $im album, on this server only.
     import utils as card_utils
     db.add_image(second["id"], "https://example.com/c1.png")
