@@ -24,7 +24,7 @@ FRAMES = os.path.join(ROOT, "data", "character_frames.json")
 SOURCES = os.path.join(ROOT, "data", "frame_sources.json")
 
 # What an album holds at most. Past this it is a chore to flip through.
-LIMIT = 8
+LIMIT = 20
 
 
 def load(path: str) -> dict:
