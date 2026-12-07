@@ -112,6 +112,12 @@ def permission_names(missing) -> str:
     return " and ".join(names)
 
 
+def is_server_admin(member) -> bool:
+    """Owner, Administrator or Manage Server: whoever runs this server."""
+    perms = getattr(member, "guild_permissions", None)
+    return bool(perms and (perms.administrator or perms.manage_guild))
+
+
 class GachaBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
@@ -160,7 +166,11 @@ class GachaBot(commands.Bot):
         # Staff and voice commands work everywhere: a server that keeps the
         # gacha to one channel still needs $jail in general and $vc lock in
         # the voice channel's own chat.
-        anywhere = getattr(ctx.cog, "works_everywhere", False)
+        # Server admins too: the allow list is for members, and a server
+        # owner typing $prefix in the wrong channel got silence, with no way
+        # to tell the bot was ignoring them on purpose.
+        anywhere = (getattr(ctx.cog, "works_everywhere", False)
+                    or is_server_admin(ctx.author))
         allowed = self.db.allowed_channels(ctx.guild.id)
         if allowed and ctx.channel.id not in allowed and not anywhere:
             return False
@@ -485,7 +495,8 @@ class GachaBot(commands.Bot):
         # the allowed channels, and for anything the server switched off.
         if ctx.guild is not None and ctx.author.id not in config.OWNERS:
             allowed = self.db.allowed_channels(ctx.guild.id)
-            if allowed and ctx.channel.id not in allowed:
+            if (allowed and ctx.channel.id not in allowed
+                    and not is_server_admin(ctx.author)):
                 return
             if close[0] in self.db.disabled_commands(ctx.guild.id):
                 return

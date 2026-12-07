@@ -2434,6 +2434,14 @@ async def main():
     db.allow_channel(GUILD, 1)
     db.allow_channel(GUILD, 2)
     check("clearing returns the count", db.clear_allowed_channels(GUILD) == 2)
+    check("server admins get past the channel allow list",
+          botmod.is_server_admin(NS(guild_permissions=discord.Permissions(
+              manage_guild=True)))
+          and botmod.is_server_admin(NS(
+              guild_permissions=discord.Permissions.all()))
+          and not botmod.is_server_admin(NS(
+              guild_permissions=discord.Permissions.none()))
+          and not botmod.is_server_admin(NS()))
 
     # Protected commands must stay reachable or a server locks itself out.
     from cogs.serverconfig import PROTECTED, SETTERS
