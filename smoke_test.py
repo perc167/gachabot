@@ -2046,6 +2046,21 @@ async def main():
               and utils.art_reference(
                   "https://example.invalid/never-seen.jpg")
               == "https://example.invalid/never-seen.jpg")
+        # A page built while its picture was only linked, shown after the
+        # copy landed: embed and file must agree, or Discord draws it twice.
+        late = "https://example.invalid/late.jpg"
+        card = discord.Embed(title="x")
+        card.set_image(url=utils.art_reference(late))
+        flip = views.Paginator([card, card], ALICE, art=[late, late])
+        artcache.store(late, b"l" * 1000)
+        shown, file = await flip._page(0)
+        check("a flipped page attaches the picture its embed points at",
+              file is not None
+              and shown.image.url == "attachment://" + file.filename)
+        artcache.waiting(10 ** 6)
+        if file:
+            file.close()
+        os.remove(artcache.path_for(late))   # keep the sweep's sums below
         os.utime(artcache.path_for(one), (time.time() - 9999,
                                           time.time() - 9999))
         artcache.cached(two)

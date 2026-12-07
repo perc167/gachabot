@@ -387,8 +387,14 @@ class Rolling(commands.Cog):
 
         owner_id = db.owner_of(gid, character["id"])
         wishers = db.wishers_of(gid, character["id"])
+        # Picked here rather than inside character_card so it can be fetched
+        # first, and the roll goes out with its picture attached.
+        image_url = utils.pinned_image(db, gid, character["id"])
+        if image_url is None:
+            image_url = db.random_image(character["id"])
+        await utils.have_art(image_url)
         embed, art = utils.character_card(
-            db, gid, character, random_art=True,
+            db, gid, character, random_art=True, image_url=image_url,
             footer=f"{left} rolls left • rolled by {ctx.author.display_name}",
         )
 

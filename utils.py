@@ -1,4 +1,5 @@
 """Shared helpers: cooldown bookkeeping, karuda math, embed building."""
+import asyncio
 import json
 import os
 import re
@@ -128,6 +129,31 @@ def art_file(image_url):
     if not path:
         return None
     return discord.File(path, filename=os.path.basename(path))
+
+
+async def have_art(image_url, wait: float = 2.5):
+    """Fetch a linked picture now, if the bot has no copy yet.
+
+    Danbooru's CDN sits behind Cloudflare, which turns Discord's own fetch
+    away now and then, and the card comes out with no picture at all. A
+    copy the bot holds goes out as an attachment and always shows, so cards
+    that can afford a short wait (rolls, album flips) get one first. Past
+    `wait` the card goes out linked as before; the fetch carries on and the
+    next showing attaches it.
+    """
+    if not artcache.worth_keeping(image_url) or art_on_disk(image_url):
+        return
+    url = str(image_url)
+
+    def grab():
+        data = artcache.fetch(url, timeout=10)
+        if data:
+            artcache.store(url, data)
+
+    try:
+        await asyncio.wait_for(asyncio.shield(asyncio.to_thread(grab)), wait)
+    except asyncio.TimeoutError:
+        pass
 
 
 def art_reference(image_url):

@@ -55,14 +55,32 @@ class Paginator(discord.ui.View):
             except discord.HTTPException:
                 pass
 
+    async def _page(self, index):
+        """The embed and file for a page, decided together at show time.
+
+        The embeds are built up front, but a picture can land in the art
+        cache after that. Deciding "attach or link" once at build time and
+        again here let the two disagree: the file went out while the embed
+        still linked, and Discord drew the picture twice.
+        """
+        embed, source = self.embeds[index], self.art[index]
+        if not source or not embed.image.url:
+            return embed, None
+        await utils.have_art(source)
+        embed.set_image(url=utils.art_reference(source))
+        return embed, utils.art_file(source)
+
     async def _show(self, interaction: discord.Interaction):
         self._sync_labels()
-        attachment = utils.art_file(self.art[self.index])
+        # Deferred first: fetching a picture can outlast the three seconds
+        # Discord gives a button press.
+        await interaction.response.defer()
+        embed, attachment = await self._page(self.index)
         # Passed explicitly either way: leaving it out keeps whatever the
         # previous page attached, so a page with no file of its own would
         # still be showing the last one.
-        await interaction.response.edit_message(
-            embed=self.embeds[self.index], view=self,
+        await interaction.edit_original_response(
+            embed=embed, view=self,
             attachments=[attachment] if attachment else [],
         )
 
@@ -93,9 +111,9 @@ class Paginator(discord.ui.View):
         await self._show(interaction)
 
     async def start(self, ctx):
-        attachment = utils.art_file(self.art[0])
+        embed, attachment = await self._page(0)
         self.message = await ctx.send(
-            embed=self.embeds[0], view=self,
+            embed=embed, view=self,
             **({"file": attachment} if attachment else {}),
         )
         return self.message
