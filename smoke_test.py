@@ -4631,6 +4631,131 @@ async def main():
         check(f"localize: {lz_file.stem}.json keeps every {{field}}", not broken,
               f"{len(broken)} broken, e.g. {broken[:2]}")
 
+    # Turn-based duels: dice, turns, damage, knockouts and the move shop.
+    import random as _random
+    from types import SimpleNamespace as _NS
+    import duel as dm
+    import cogs.games as games_mod
+
+    class _Dice:
+        """Throws what it is told, in order; the middle for uniform()."""
+        def __init__(self, *ints, chance=0.0):
+            self.ints, self.chance = list(ints), chance
+        def randint(self, lo, hi):
+            return self.ints.pop(0)
+        def uniform(self, lo, hi):
+            return (lo + hi) / 2
+        def random(self):
+            return self.chance
+
+    throws, first = dm.roll_first(_Dice(4, 4, 2, 5))
+    check("duel: a tied dice roll is thrown again", throws == [(4, 4), (2, 5)], str(throws))
+    check("duel: the higher roll goes first", first == 1)
+    for _ in range(50):
+        throws, first = dm.roll_first(_random.Random(_))
+        x, y = throws[-1]
+        if x == y or first != (0 if x > y else 1):
+            break
+    check("duel: real dice never start on a tie", x != y and first == (0 if x > y else 1))
+
+    def _side(uid, hp=100, moves=None):
+        return dm.Fighter(user_id=uid, name=f"P{uid}", character={"id": uid, "name": f"C{uid}",
+                          "image_url": None}, max_hp=hp,
+                          moves=moves or {"strike": 1, "guard": 1, "heal": 1, "critical": 1})
+    fa, fb = _side(1), _side(2)
+    fight = dm.Battle(fa, fb, 0, _Dice())
+    fight.use("strike")
+    check("duel: Strike does 18 at level 1", fb.hp == 82, str(fb.hp))
+    check("duel: turns alternate", fight.turn == 1 and fight.current is fb)
+    fight.use("guard")
+    fight.use("strike")
+    check("duel: Guard halves the next hit", fb.hp == 73 and fb.guard == 0, str(fb.hp))
+    fight.use("heal")
+    check("duel: Heal restores 25, capped at max", fb.hp == 98, str(fb.hp))
+    check("duel: Heal rests a turn", not fb.ready("heal"))
+    fight.use("strike")
+    fight.use("strike")
+    check("duel: Heal is back the turn after", fb.ready("heal"))
+    fb.hp = 10
+    fight.use("strike")
+    check("duel: hitting 0 HP knocks out and ends it",
+          fb.hp == 0 and fight.winner == 0 and "knocked out" in fight.log[-1], str(fight.log[-1]))
+    lucky = dm.Battle(_side(1), _side(2), 0, _Dice(chance=0.1))
+    lucky.use("critical")
+    check("duel: a landed Critical does 45", lucky.sides[1].hp == 55, str(lucky.sides[1].hp))
+    upgraded = dm.Battle(_side(1, moves={"strike": 5}), _side(2), 0, _Dice())
+    upgraded.use("strike")
+    check("duel: level 5 Strike is 60% stronger", upgraded.sides[1].hp == 100 - 29)
+    idle = dm.Battle(_side(1), _side(2), 0, _Dice())
+    idle.skip(); idle.skip()
+    check("duel: one missed turn passes it on", idle.winner is None and idle.turn == 0)
+    idle.skip()
+    check("duel: two missed turns in a row forfeit", idle.winner == 1)
+    check("duel: value adds up to 20 HP", (dm.max_hp(1), dm.max_hp(1300), dm.max_hp(9999))
+          == (100, 120, 120))
+    check("duel: moves are found by name", dm.find_move("power up").key == "powerup"
+          and dm.find_move("crit").key == "critical" and dm.find_move("zzz") is None)
+
+    DG, P1, P2 = 4242, 901, 902
+    check("duel: Strike and Guard are free and equipped",
+          db.duel_moves(DG, P1, dm.STARTERS) == {"strike": (1, True), "guard": (1, True)})
+    check("duel: a move you can't afford isn't bought",
+          not db.buy_duel_move(DG, P1, "heal", 1, 800, True)
+          and "heal" not in db.duel_moves(DG, P1))
+    db.add_karuda(DG, P1, 1500)
+    check("duel: buying a move takes the karuda",
+          db.buy_duel_move(DG, P1, "heal", 1, 800, True)
+          and db.get_player(DG, P1)["karuda"] == 700
+          and db.duel_moves(DG, P1)["heal"] == (1, True))
+    db.buy_duel_move(DG, P1, "heal", 2, dm.upgrade_cost(1))
+    check("duel: upgrading a move costs 500 and keeps it equipped",
+          db.get_player(DG, P1)["karuda"] == 200 and db.duel_moves(DG, P1)["heal"] == (2, True))
+    check("duel: level 5 is the top", dm.upgrade_cost(5) is None and dm.upgrade_cost(4) == 4000)
+    db.equip_duel_move(DG, P1, "guard", False)
+    check("duel: a move can be left out", db.duel_moves(DG, P1)["guard"] == (1, False))
+
+    # A whole fight through the cog, both players mashing Strike, with a bet.
+    pair = db.find_characters_by_name("a", limit=2)
+    db.claim(DG, pair[0]["id"], P1)
+    db.claim(DG, pair[1]["id"], P2)
+    db.add_karuda(DG, P2, 300)
+    games_cog = b.get_cog("Games")
+    m1, m2 = _NS(id=P1, display_name="One"), _NS(id=P2, display_name="Two")
+    one, err1 = games_cog._fighter(DG, m1)
+    two, err2 = games_cog._fighter(DG, m2)
+    check("duel: fighters come from the players' harems",
+          not err1 and not err2 and one.character["id"] == pair[0]["id"]
+          and list(one.moves) == ["strike", "heal"], f"{err1} {err2} {one and one.moves}")
+    real_view = games_mod.TurnView
+    class _AutoView(real_view):
+        async def wait(self):
+            self.choice = "strike"
+    sent = []
+    async def _edit(**kw):
+        sent.append(kw)
+    async def _send(*a, **kw):
+        sent.append(kw)
+        return _NS(edit=_edit)
+    games_mod.TurnView = _AutoView
+    try:
+        fake_ctx = _NS(guild=_NS(id=DG), send=_send)
+        await games_cog._fight(fake_ctx, one, two, 100)
+    finally:
+        games_mod.TurnView = real_view
+    winner_id = (P1 if two.hp == 0 else P2)
+    check("duel: a fight runs to a knockout", (one.hp == 0) != (two.hp == 0), f"{one.hp} {two.hp}")
+    check("duel: the winner takes the bet",
+          db.get_player(DG, winner_id)["karuda"] == (300 if winner_id == P1 else 400)
+          and fake_ctx.did, str([db.get_player(DG, u)["karuda"] for u in (P1, P2)]))
+    final = sent[-1]["embed"]
+    check("duel: the last card shows the winner and drops the buttons",
+          "wins it" in final.description and sent[-1]["view"] is None
+          and "HP" in final.fields[0].value, final.description)
+    turn_view = real_view(dm.Battle(_side(1), _side(2), 0, _Dice()))
+    check("duel: buttons are the mover's moves plus Give up",
+          [c.label for c in turn_view.children]
+          == ["Strike Lv1", "Guard Lv1", "Heal Lv1", "Critical Lv1", "Give up"])
+
     await b.close()
 
 

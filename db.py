@@ -75,6 +75,18 @@ CREATE TABLE IF NOT EXISTS player_items (
     PRIMARY KEY (guild_id, user_id, item)
 );
 
+-- Duel moves a player has learned, at their level. Strike and Guard are
+-- free and get a row the first time somebody looks; the rest are bought
+-- with karuda. `equipped` marks the four (at most) they take into a fight.
+CREATE TABLE IF NOT EXISTS duel_moves (
+    guild_id INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    move     TEXT NOT NULL,
+    level    INTEGER NOT NULL DEFAULT 1,
+    equipped INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id, move)
+);
+
 -- One row per substep somebody has finished. Substeps inside a step may be
 -- done in any order, so the step itself is only finished when every one of
 -- its keys is present.
@@ -2856,6 +2868,9 @@ class Database:
                 ("items",
                  "DELETE FROM player_items WHERE guild_id = ? AND user_id = ?",
                  (guild_id, user_id)),
+                ("duel moves",
+                 "DELETE FROM duel_moves WHERE guild_id = ? AND user_id = ?",
+                 (guild_id, user_id)),
                 ("tutorial steps",
                  "DELETE FROM tutorial_progress"
                  " WHERE guild_id = ? AND user_id = ?",
@@ -2883,6 +2898,7 @@ class Database:
                 ("shards", "shard_pulls"),
                 ("badges", "badges"),
                 ("items", "player_items"),
+                ("duel moves", "duel_moves"),
                 ("tutorial steps", "tutorial_progress"),
                 ("preferences", "player_prefs"),
                 ("keys", "character_keys"),
@@ -3967,6 +3983,55 @@ class Database:
         )
         self.conn.commit()
         return self.item_count(guild_id, user_id, item)
+
+    def duel_moves(self, guild_id: int, user_id: int, starters=()) -> dict:
+        """move -> (level, equipped). The free `starters` are handed over,
+        equipped, the first time a player has none at all."""
+        rows = self.conn.execute(
+            "SELECT move, level, equipped FROM duel_moves"
+            " WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        ).fetchall()
+        if not rows and starters:
+            with self.conn:
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO duel_moves"
+                    " (guild_id, user_id, move, level, equipped)"
+                    " VALUES (?, ?, ?, 1, 1)",
+                    [(guild_id, user_id, move) for move in starters],
+                )
+            return {move: (1, True) for move in starters}
+        return {r["move"]: (r["level"], bool(r["equipped"])) for r in rows}
+
+    def buy_duel_move(self, guild_id: int, user_id: int, move: str,
+                      level: int, cost: int, equip: bool = False) -> bool:
+        """Pay `cost` karuda and set the move to `level`, both or neither.
+        False means they could not afford it."""
+        self.get_player(guild_id, user_id)
+        with self.conn:
+            paid = self.conn.execute(
+                "UPDATE players SET karuda = karuda - ?"
+                " WHERE guild_id = ? AND user_id = ? AND karuda >= ?",
+                (cost, guild_id, user_id, cost),
+            ).rowcount
+            if not paid:
+                return False
+            self.conn.execute(
+                "INSERT INTO duel_moves (guild_id, user_id, move, level, equipped)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, user_id, move)"
+                " DO UPDATE SET level = excluded.level",
+                (guild_id, user_id, move, level, int(equip)),
+            )
+        return True
+
+    def equip_duel_move(self, guild_id: int, user_id: int, move: str,
+                        equipped: bool):
+        with self.conn:
+            self.conn.execute(
+                "UPDATE duel_moves SET equipped = ?"
+                " WHERE guild_id = ? AND user_id = ? AND move = ?",
+                (int(equipped), guild_id, user_id, move),
+            )
 
     def item_count(self, guild_id: int, user_id: int, item: str) -> int:
         row = self.conn.execute(

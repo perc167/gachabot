@@ -124,7 +124,10 @@ CATEGORIES = [
     ("\U0001f3ae", "Games", [
         ("quiz", "name the character"),
         ("slots", "gamble your karuda"),
-        ("duel", "fight someone"),
+        ("duel", "turn-based fight, optional bet"),
+        ("abilities", "your duel moves"),
+        ("learn", "buy or level up a move"),
+        ("equip", "pick your 4 moves"),
     ]),
     ("\U0001f464", "You", [
         ("profile", "your whole standing"),
