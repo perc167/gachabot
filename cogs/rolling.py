@@ -106,6 +106,12 @@ class ClaimView(discord.ui.View):
         for child in self.children:
             child.disabled = True
         embed = interaction.message.embeds[0]
+        # Discord hands the embed back with attachment:// swapped for a CDN
+        # link; sent back like that, the cached file is no longer referenced
+        # and shows as a second picture above the card.
+        for file in interaction.message.attachments:
+            if embed.image and embed.image.url and file.filename in embed.image.url:
+                embed.set_image(url=f"attachment://{file.filename}")
         embed.colour = discord.Colour.green()
         embed.add_field(
             name="Claimed", value=f"{user.mention} \U0001f48d", inline=False

@@ -1882,6 +1882,32 @@ async def main():
           and db.get_pref(0, "instant_snipes", 0) == 1)
     kv = KarudaView(rolling_cog, GUILD, top)
     check("KarudaView builds", len(kv.children) == 1)
+
+    # Claiming a card whose art was attached must keep pointing at the file,
+    # or Discord shows the picture twice (once loose above the card).
+    free = db.conn.execute(
+        "SELECT * FROM characters WHERE id NOT IN (SELECT character_id FROM marriages"
+        " WHERE guild_id = ?) LIMIT 1", (GUILD,)).fetchone()
+    claimer = NS(id=777000111, mention="<@777000111>")
+    card = discord.Embed(title=free["name"])
+    card.set_image(url="https://cdn.discordapp.com/attachments/1/2/abc123.jpg?ex=1")
+    edited = {}
+
+    async def grab_edit(**kw):
+        edited.update(kw)
+
+    async def no_op(*a, **kw):
+        return None
+    fake = NS(
+        user=claimer,
+        message=NS(embeds=[card], attachments=[
+            NS(filename="abc123.jpg")]),
+        response=NS(edit_message=grab_edit, send_message=no_op),
+        followup=NS(send=no_op))
+    cv_claim = ClaimView(rolling_cog, GUILD, free, ALICE, [])
+    await cv_claim.claim.callback(fake)
+    check("a claimed card still points at its attached art",
+          edited.get("embed") and edited["embed"].image.url == "attachment://abc123.jpg")
     pages = views.Paginator([embed, embed], ALICE)
     check("Paginator builds", len(pages.children) == 3)
     check("Paginator labels page", pages.page_label.label == "1/2")
