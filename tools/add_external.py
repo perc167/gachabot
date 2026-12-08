@@ -349,6 +349,47 @@ def source_vocaloid() -> list:
     return rows
 
 
+# AniList characters players asked for that the favourites sweep missed, by
+# AniList id, filed under the series people know them from rather than
+# whichever spin-off AniList lists first.
+PICKS = {
+    217620: "Fate/Grand Order",  # Sitonai
+}
+
+PICKS_QUERY = """
+query ($ids: [Int]) {
+  Page(perPage: 50) {
+    characters(id_in: $ids) { id name { full } favourites image { large } }
+  }
+}
+"""
+
+
+def source_picks() -> list:
+    """Hand-picked AniList characters, with their real favourites."""
+    body = json.dumps({"query": PICKS_QUERY,
+                       "variables": {"ids": list(PICKS)}}).encode()
+    request = urllib.request.Request(ANILIST, data=body, headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "gachabot-external/1.0",
+    })
+    with urllib.request.urlopen(request, timeout=45) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    rows = []
+    for node in ((payload.get("data") or {}).get("Page") or {}).get(
+            "characters") or []:
+        name = (node.get("name") or {}).get("full")
+        image = (node.get("image") or {}).get("large") or ""
+        if not name or not image or "default.jpg" in image:
+            continue
+        row = record(name, PICKS[node["id"]], image,
+                     node.get("favourites") or 0, "AniList")
+        row["anilist_id"] = node["id"]
+        rows.append(row)
+    return rows
+
+
 DISCO_LEADS = ["Harry Du Bois", "Kim Kitsuragi", "Klaasje", "Cuno",
                "Measurehead", "Evrart Claire", "Joyce Messier"]
 DISCO_REST = ["Cunoesse", "Garte", "Sylvie", "Titus Hardie", "Ruby", "Lena",
@@ -443,6 +484,7 @@ SOURCES = {
     "discoelysium": source_discoelysium,
     "limbuscompany": source_limbuscompany,
     "genshin": source_genshin,
+    "picks": source_picks,
 }
 
 
