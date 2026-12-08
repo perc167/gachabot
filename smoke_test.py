@@ -4882,6 +4882,30 @@ async def main():
           and db.duel_level(DG, chars[0]["id"]) == (level + 1, 0)
           and db.get_player(DG, P1)["karuda"] == before - dm.level_cost(level))
 
+    # The tutorial page: a picture, the commands to copy, and buttons.
+    import tutorial as tutorial_mod
+    import tutocard
+    tuto_cog = b.get_cog("Tutorial")
+    tg, tu = 4343, 990
+    page, line = tuto_cog._page(tg, tu, 1, "$")
+    check("tuto: chapter one is the current page with all its challenges",
+          page["chapters"][0]["state"] == "current" and page["total"] == len(tutorial_mod.substeps_for(1))
+          and page["finished"] == 0 and not page["locked"], str(page["chapters"][0]))
+    check("tuto: the commands to try are copyable text", line.startswith("Try: `$w`"), line)
+    later, later_line = tuto_cog._page(tg, tu, 5, "$")
+    check("tuto: a chapter not reached yet is shown locked, with nothing to try",
+          later["locked"] and later_line == "" and "Locked" in later["status"])
+    png = tutocard.render(page)
+    check("tuto: the page renders as a PNG", png[1:4] == b"PNG" and len(png) > 10_000)
+    pro_png = tutocard.render(tuto_cog._page(tg, tu, tutorial_mod.TOTAL_STEPS, "$")[0])
+    check("tuto: the last Pro tier renders too", pro_png[1:4] == b"PNG")
+    import cogs.tutorial as tuto_mod
+    tview = tuto_mod.TutoView(tuto_cog, tg, tu, 1, "$")
+    check("tuto: buttons page through, with a chapter menu",
+          [getattr(c, "label", None) for c in tview.children][:4]
+          == ["Back", "Current (1)", "Next", "Pro tiers"]
+          and tview.children[0].disabled and len(tview.children[4].options) == 25)
+
     await b.close()
 
 

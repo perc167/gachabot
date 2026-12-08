@@ -5,19 +5,29 @@ only when all of them are, and finishing pays a reward. Progress comes from
 actually using the commands rather than from pressing a button that says "I
 have read this", which is the whole idea.
 
+Each chapter is shown as a picture (tutocard.py) laid out like a game's
+tutorial archive - the chapter list down the left, every challenge of the
+chapter in a framed panel on the right - with buttons to page through it.
+The commands still to try go in the message as text, since a picture can't
+be copied from.
+
 The listener is deliberately narrow: it only ever looks at the substeps of
 the step you are currently on. Mudae works this way too, and it matters -
 credit for work done before you reached a step would let somebody arrive at
 step nine with it already finished and learn nothing.
 """
+import asyncio
+import io
+import re
+
 import discord
 from discord.ext import commands
 
 import config
+import tutocard
 import tutorial
 
 DONE = "✅"
-TODO = "⬜"
 
 
 class Tutorial(commands.Cog):
@@ -179,80 +189,92 @@ class Tutorial(commands.Cog):
 
     # ------------------------------------------------------------ commands
 
-    def _render(self, ctx, number: int) -> discord.Embed:
+    def _page(self, guild_id: int, user_id: int, number: int, prefix: str):
+        """(page for tutocard.render, copyable commands line) for one
+        chapter as this player sees it."""
         db = self.bot.db
-        gid = ctx.guild.id
-        user = ctx.author.id
-        prefix = ctx.prefix or config.PREFIX
         entry = tutorial.step(number)
-        done = db.finished_substeps(gid, user, number)
-        current = db.tuto_step(gid, user)
+        done = db.finished_substeps(guild_id, user_id, number)
+        current = db.tuto_step(guild_id, user_id)
+        pro = number > tutorial.MAIN_STEPS
 
-        total = len(entry["substeps"])
-        ticked = sum(sub["key"] in done for sub in entry["substeps"])
-        filled = round(10 * ticked / total)
-        lines = [f"{'▰' * filled}{'▱' * (10 - filled)}  **{ticked}/{total}**"]
-        # Finished ones shrink to a line, so what is left to do stands out.
-        for sub in entry["substeps"]:
-            if sub["key"] in done:
-                lines.append(f"{DONE} ~~{sub['title']}~~")
-            else:
-                body = sub["text"].format(p=prefix).replace("\n", "\n> ")
-                lines.append(f"{TODO} **{sub['title']}**\n> {body}")
+        def state(n):
+            if n < current or (n == current and n == tutorial.TOTAL_STEPS
+                               and _all_done(db, guild_id, user_id, n)):
+                return "done"
+            return "current" if n == current else "locked"
 
-        embed = discord.Embed(
-            title=f"\U0001f4d8  Step {number} of {tutorial.TOTAL_STEPS}"
-                  f" — {entry['title']}",
-            description="\n\n".join(lines)[:4000],
-            colour=db.get_pref(gid, "cardcolour", config.CARD_COLOUR),
-        )
-        embed.add_field(
-            name="Reward",
-            value=tutorial.describe_reward(entry["reward"]),
-            inline=False,
-        )
-        if number < current:
-            embed.set_footer(
-                text=f"Already finished · you are on step {current}"
-                     f" · {prefix}tuto for that one"
-            )
-        elif number > current:
-            embed.set_footer(text=f"Not reached yet · you are on step {current}")
+        chapters = [{"number": n, "title": tutorial.step(n)["title"], "state": state(n)}
+                    for n in range(1, tutorial.TOTAL_STEPS + 1)]
+        substeps = [{
+            "title": sub["title"].title(),
+            "hint": _plain(sub["text"], prefix),
+            "done": sub["key"] in done,
+        } for sub in entry["substeps"]]
+        ticked = sum(s["done"] for s in substeps)
+        locked = number > current
+        if locked:
+            status = f"Locked · finish chapter {current} first"
+        elif number < current:
+            status = "Finished"
         else:
-            hint = f"Any order · {prefix}tuto to refresh"
-            if self._skippable(gid, user, number, done):
-                hint += f" · stuck? {prefix}skipsubstep"
-            embed.set_footer(text=hint)
-        return embed
+            status = "Any order"
+            if self._skippable(guild_id, user_id, number, done):
+                status += f" · stuck? {prefix}skipsubstep"
+        page = {
+            "section": "pro" if pro else "main",
+            "heading": "Tutorial  /  " + ("Pro Tiers" if pro else "Main Chapters"),
+            "finished": sum(c["state"] == "done" for c in chapters),
+            "total_chapters": tutorial.TOTAL_STEPS,
+            "chapters": chapters,
+            "selected": number,
+            "title": f"Chapter {number}  ·  {entry['title']}",
+            "substeps": substeps,
+            "ticked": ticked,
+            "total": len(substeps),
+            "reward": _plain(tutorial.describe_reward(entry["reward"]), prefix),
+            "locked": locked,
+            "status": status,
+        }
+        # The picture can't be copied from, so the commands still to try go
+        # in the message as text.
+        todo = [cmd for sub in entry["substeps"] if sub["key"] not in done
+                for cmd in _commands(sub["text"], prefix)[:1]]
+        line = ("Try: " + " · ".join(f"`{c}`" for c in todo)) if todo and not locked else ""
+        return page, line
+
+    async def _send_page(self, ctx_or_message, guild_id, user_id, number, prefix,
+                         view=None, edit=False):
+        page, line = self._page(guild_id, user_id, number, prefix)
+        data = await asyncio.to_thread(tutocard.render, page)
+        file = discord.File(io.BytesIO(data), filename="tutorial.png")
+        if edit:
+            await ctx_or_message.edit(content=line or None, attachments=[file], view=view)
+            return ctx_or_message
+        return await ctx_or_message.send(content=line or None, file=file, view=view)
 
     @commands.command(name="tuto", aliases=["do", "tutorial", "howto"])
     @commands.guild_only()
     async def tuto(self, ctx, number: int = None):
-        """The tutorial. `$tuto 3` re-reads an earlier step."""
+        """The tutorial. `$tuto 3` opens chapter 3."""
         db = self.bot.db
         if number is None:
             # Claiming is a button, not a command, so look for it before
             # drawing the page rather than showing it unticked.
             await self.credit(ctx, "")
         current = db.tuto_step(ctx.guild.id, ctx.author.id)
-
         if number is None:
             number = min(current, tutorial.TOTAL_STEPS)
         elif not 1 <= number <= tutorial.TOTAL_STEPS:
             await ctx.send(
-                f"There are {tutorial.TOTAL_STEPS} steps."
+                f"There are {tutorial.TOTAL_STEPS} chapters."
                 f" `{ctx.prefix}tuto 1` is the first."
             )
             return
-        elif number > current:
-            await ctx.send(
-                f"You are on step **{current}**. Step {number} opens when you"
-                f" get there — `{ctx.prefix}tuto` shows what is next."
-            )
-            return
-
-        await ctx.send(embed=self._render(ctx, number))
-
+        prefix = ctx.prefix or config.PREFIX
+        view = TutoView(self, ctx.guild.id, ctx.author.id, number, prefix)
+        view.message = await self._send_page(ctx, ctx.guild.id, ctx.author.id,
+                                             number, prefix, view=view)
     @commands.command(name="tutoprogress", aliases=["tutostatus"])
     @commands.guild_only()
     async def tutoprogress(self, ctx, member: discord.Member = None):
@@ -365,6 +387,99 @@ class Tutorial(commands.Cog):
             f"Cleared **{gone}** substeps — back to step 1."
             f" Anything you were paid stays yours."
         )
+
+
+def _all_done(db, guild_id: int, user_id: int, number: int) -> bool:
+    wanted = {sub["key"] for sub in tutorial.substeps_for(number)}
+    return wanted <= db.finished_substeps(guild_id, user_id, number)
+
+
+def _plain(text: str, prefix: str) -> str:
+    """Substep text for the picture: prefix filled in, markdown taken out."""
+    return text.replace("{p}", prefix).replace("`", "").replace("**", "").replace("\n", " ")
+
+
+def _commands(text: str, prefix: str) -> list:
+    """The commands a substep's text names, ready to copy."""
+    return re.findall(r"`([^`]+)`", text.replace("{p}", prefix))
+
+
+class TutoView(discord.ui.View):
+    """Buttons under a tutorial page: back, the chapter you're on, next,
+    a jump between main chapters and Pro tiers, and a chapter menu. Only
+    the person who opened it can use them."""
+
+    def __init__(self, cog, guild_id: int, user_id: int, number: int, prefix: str):
+        super().__init__(timeout=300)
+        self.cog, self.guild_id, self.user_id = cog, guild_id, user_id
+        self.number, self.prefix = number, prefix
+        self.message = None
+        self._build()
+
+    def _build(self):
+        self.clear_items()
+        total = tutorial.TOTAL_STEPS
+        current = min(self.cog.bot.db.tuto_step(self.guild_id, self.user_id), total)
+        pro = self.number > tutorial.MAIN_STEPS
+
+        def button(label, emoji, target, style=discord.ButtonStyle.secondary,
+                   disabled=False):
+            b = discord.ui.Button(label=label, emoji=emoji, style=style,
+                                  disabled=disabled, row=0)
+            b.callback = self._go(target)
+            self.add_item(b)
+
+        button("Back", "◀️", self.number - 1, disabled=self.number <= 1)
+        button(f"Current ({current})", "\U0001f4cd", current,
+               style=discord.ButtonStyle.success, disabled=self.number == current)
+        button("Next", "▶️", self.number + 1, disabled=self.number >= total)
+        if pro:
+            button("Main chapters", "\U0001f4d8", min(current, tutorial.MAIN_STEPS))
+        else:
+            button("Pro tiers", "✨", tutorial.MAIN_STEPS + 1)
+
+        start = max(1, min(self.number - 12, total - 24))
+        options = []
+        for n in range(start, min(total, start + 24) + 1):
+            mark = "✅" if n < current else "\U0001f4cd" if n == current else "\U0001f512"
+            options.append(discord.SelectOption(
+                label=f"{n}. {tutorial.step(n)['title']}"[:100], value=str(n),
+                emoji=mark, default=n == self.number))
+        menu = discord.ui.Select(placeholder="Jump to a chapter", options=options, row=1)
+        menu.callback = self._picked(menu)
+        self.add_item(menu)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                f"This is someone else's tutorial. `{self.prefix}tuto` opens yours.",
+                ephemeral=True)
+            return False
+        return True
+
+    async def _show(self, interaction: discord.Interaction, number: int):
+        self.number = max(1, min(number, tutorial.TOTAL_STEPS))
+        self._build()
+        await interaction.response.defer()
+        await self.cog._send_page(interaction.message, self.guild_id, self.user_id,
+                                  self.number, self.prefix, view=self, edit=True)
+
+    def _go(self, number: int):
+        async def callback(interaction: discord.Interaction):
+            await self._show(interaction, number)
+        return callback
+
+    def _picked(self, menu):
+        async def callback(interaction: discord.Interaction):
+            await self._show(interaction, int(menu.values[0]))
+        return callback
+
+    async def on_timeout(self):
+        if self.message:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
 
 
 async def setup(bot):
