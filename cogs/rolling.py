@@ -108,7 +108,9 @@ class ClaimView(discord.ui.View):
         embed = interaction.message.embeds[0]
         # Discord hands the embed back with attachment:// swapped for a CDN
         # link; sent back like that, the cached file is no longer referenced
-        # and shows as a second picture above the card.
+        # and shows as a second picture above the card. The attachments go
+        # back in the edit too: an attachment:// in an edit only resolves
+        # against the files listed with it.
         for file in interaction.message.attachments:
             if embed.image and embed.image.url and file.filename in embed.image.url:
                 embed.set_image(url=f"attachment://{file.filename}")
@@ -116,7 +118,8 @@ class ClaimView(discord.ui.View):
         embed.add_field(
             name="Claimed", value=f"{user.mention} \U0001f48d", inline=False
         )
-        await interaction.response.edit_message(embed=embed, view=self)
+        await interaction.response.edit_message(
+            embed=embed, view=self, attachments=interaction.message.attachments)
         await interaction.followup.send(
             f"{user.mention} "
             f"{word(db, self.guild_id, user.id, 'claim_word')}"

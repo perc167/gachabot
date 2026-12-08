@@ -1907,7 +1907,8 @@ async def main():
     cv_claim = ClaimView(rolling_cog, GUILD, free, ALICE, [])
     await cv_claim.claim.callback(fake)
     check("a claimed card still points at its attached art",
-          edited.get("embed") and edited["embed"].image.url == "attachment://abc123.jpg")
+          edited.get("embed") and edited["embed"].image.url == "attachment://abc123.jpg"
+          and [f.filename for f in edited.get("attachments", [])] == ["abc123.jpg"])
     pages = views.Paginator([embed, embed], ALICE)
     check("Paginator builds", len(pages.children) == 3)
     check("Paginator labels page", pages.page_label.label == "1/2")
