@@ -2,7 +2,7 @@
 
 Three of them, each doing a different job. The quiz is a faucet that rewards
 knowing the roster; slots are a sink with a house edge; duels move karuda
-between players without creating any, and learning duel moves is a sink.
+between players without creating any, and training duel characters is a sink.
 """
 import asyncio
 import random
@@ -191,55 +191,105 @@ class Games(commands.Cog):
 
     # ------------------------------------------------------------ duels
 
-    def _fighter(self, gid: int, member, name: str = None):
-        """(Fighter, error) for whoever `member` sends in: the character they
-        name, else their showcase, else their most valuable."""
+    async def cog_load(self):
+        # The player-wide move shop was retired for per-character kits; pay
+        # back everything spent on it. Deletes the rows, so it pays once.
+        paid = self.bot.db.refund_duel_moves(duel.retired_refund)
+        if paid:
+            print(f"[duel] refunded {sum(paid.values()):,} karuda of retired"
+                  f" duel moves to {len(paid)} players")
+
+    def _owned(self, gid: int, user_id: int, name: str):
+        """The character in this player's harem that `name` means, or None:
+        an exact name first, then the start of one, then anywhere in one."""
+        want = simplify(name)
+        if not want:
+            return None
+        owned = self.bot.db.harem(gid, user_id, "karuda")
+        for test in (lambda n: n == want, lambda n: n.startswith(want),
+                     lambda n: want in n):
+            hits = [c for c in owned if test(simplify(c["name"]))]
+            if hits:
+                return hits[0]
+        return None
+
+    def _saved_team(self, gid: int, user_id: int) -> list:
+        """The ids of the player's $team, minus anyone traded away since."""
         db = self.bot.db
-        if name:
-            character = db.find_character_by_name(name)
-            if not character:
-                return None, f"No character matching `{name}`."
-            if db.owner_of(gid, character["id"]) != member.id:
-                return None, f"**{character['name']}** is not owned by {member.display_name}."
-        else:
-            character = db.showcase_of(gid, member.id)
-            if not character:
-                owned = db.harem(gid, member.id, "karuda")
-                if not owned:
-                    return None, f"{member.display_name} has no characters to fight with."
-                character = owned[0]
+        saved = db.get_player_pref(gid, user_id, "duel_team")
+        ids = [int(x) for x in saved.split(",") if x.isdigit()]
+        return [i for i in ids if db.owner_of(gid, i) == user_id]
+
+    def _lineup(self, gid: int, user_id: int, size: int) -> list:
+        """Character rows for a team of `size`: their $team first, topped up
+        with their showcase and then their most valuable."""
+        db = self.bot.db
+        owned = db.harem(gid, user_id, "karuda")
+        by_id = {c["id"]: c for c in owned}
+        order = self._saved_team(gid, user_id)
+        showcase = db.showcase_of(gid, user_id)
+        if showcase:
+            order.append(showcase["id"])
+        order += [c["id"] for c in owned]
+        picked = []
+        for cid in order:
+            if cid in by_id and cid not in picked:
+                picked.append(cid)
+            if len(picked) == size:
+                break
+        return [by_id[cid] for cid in picked]
+
+    def _fighter(self, gid: int, character) -> duel.Fighter:
+        db = self.bot.db
         value = utils.value_with_keys(db, gid, character,
                                       db.get_setting(gid, "karuda_rate"))
-        known = db.duel_moves(gid, member.id, duel.STARTERS)
-        moves = {k: known[k][0] for k in duel.MOVES if k in known and known[k][1]}
+        kind, moves = duel.kit(character["name"], character["series"])
+        level, _ = db.duel_level(gid, character["id"])
         return duel.Fighter(
-            user_id=member.id, name=member.display_name,
             character={"id": character["id"], "name": character["name"],
+                       "series": character["series"],
                        "image_url": character["image_url"]},
-            max_hp=duel.max_hp(value),
-            moves=moves or {k: 1 for k in duel.STARTERS},
-        ), None
+            type=kind, level=level, max_hp=duel.max_hp(value), moves=moves,
+        )
 
-    @commands.command(name="duel", aliases=["fight", "pokeduel"])
+    def _team(self, gid: int, member, size: int):
+        """(Team, error) for whoever `member` brings to a fight of `size`."""
+        rows = self._lineup(gid, member.id, size)
+        if not rows:
+            return None, f"{member.display_name} has no characters to fight with."
+        return duel.Team(user_id=member.id, name=member.display_name,
+                         members=[self._fighter(gid, c) for c in rows]), None
+
+    @commands.command(name="duel", aliases=["fight", "pokeduel", "battle"])
     @commands.guild_only()
-    async def duel(self, ctx, member: discord.Member,
-                   bet: typing.Optional[int] = 0, *, character: str = None):
-        """`$duel @someone [bet] [character]` — a turn-based fight."""
+    async def duel(self, ctx, member: discord.Member, *, terms: str = ""):
+        """`$duel @someone [3v3] [bet]` — a Pokémon-style team fight."""
         db = self.bot.db
         gid = ctx.guild.id
+        size, bet = duel.TEAM_DEFAULT, 0
+        for word in terms.lower().replace(",", "").split():
+            versus = re.fullmatch(r"(\d+)v(\d+)", word)
+            if versus:
+                size = int(versus.group(1))
+            elif word.isdigit():
+                bet = int(word)
+            else:
+                await ctx.send(f"Try `{ctx.clean_prefix}duel @someone 3v3 500`:"
+                               f" team size, then an optional bet.")
+                return
+        if not 1 <= size <= duel.TEAM_MAX:
+            await ctx.send(f"Teams are 1 to {duel.TEAM_MAX} characters.")
+            return
         if member.bot or member.id == ctx.author.id:
             await ctx.send("Pick a different person.")
-            return
-        if bet < 0:
-            await ctx.send("The bet can't be below 0.")
             return
         busy = {ctx.author.id, member.id} & self.dueling
         if busy:
             await ctx.send(f"<@{busy.pop()}> is already in a duel.")
             return
 
-        mine, error = self._fighter(gid, ctx.author, character)
-        theirs, error = (None, error) if error else self._fighter(gid, member)
+        mine, error = self._team(gid, ctx.author, size)
+        theirs, error = (None, error) if error else self._team(gid, member, size)
         if error:
             await ctx.send(error)
             return
@@ -249,12 +299,17 @@ class Games(commands.Cog):
                     await ctx.send(f"{who.display_name} cannot cover {bet:,}.")
                     return
 
+        def roster(team):
+            short = (f" *(only {len(team.members)})*"
+                     if len(team.members) < size else "")
+            return f"**{team.name}**{short}: " + " · ".join(
+                f"{duel.TYPES[f.type]} {f.name} Lv{f.level}" for f in team.members)
+
         stakes = f" for **{bet:,}** karuda" if bet else ""
         view = Confirm({member.id})
         view.message = await ctx.send(
             f"{member.mention} — {ctx.author.display_name} challenges you to a"
-            f" duel{stakes}.\n**{mine.character['name']}** ({mine.max_hp} HP) vs"
-            f" **{theirs.character['name']}** ({theirs.max_hp} HP)",
+            f" **{size}v{size}** duel{stakes}.\n{roster(mine)}\n{roster(theirs)}",
             view=view,
         )
         await view.wait()
@@ -288,34 +343,49 @@ class Games(commands.Cog):
         battle = duel.Battle(a, b, first)
         battle.log.append(f"{battle.current.name} rolled higher and goes first.")
 
-        files, art = [], []
-        for side in (a, b):
-            url = side.character["image_url"]
-            if url:
-                await utils.have_art(url)
-                file = utils.art_file(url)
-                if file and file.filename not in {f.filename for f in files}:
-                    files.append(file)
-            art.append(utils.art_reference(url) if url else None)
+        shown = None
 
+        async def card(last=4):
+            """The embed, and fresh attachments only when someone new is out:
+            a File holds an open buffer, so they are not made for nothing."""
+            nonlocal shown
+            urls = [t.fighter.character["image_url"] for t in battle.sides]
+            files = None
+            if urls != shown:
+                shown, files = urls, []
+                for url in urls:
+                    if url:
+                        await utils.have_art(url)
+                        file = utils.art_file(url)
+                        if file and file.filename not in {f.filename for f in files}:
+                            files.append(file)
+            art = [utils.art_reference(url) if url else None for url in urls]
+            return duel_embed(battle, dice, art, last), files
+
+        embed, files = await card()
         view = TurnView(battle)
-        message = await ctx.send(embed=duel_embed(battle, dice, art),
-                                 view=view, files=files)
+        message = await ctx.send(embed=embed, view=view, files=files)
         while True:
             await view.wait()
             if battle.winner is None:  # None here unless they gave up
                 if view.choice:
-                    battle.use(view.choice)
+                    kind, what = view.choice
+                    if kind == "switch":
+                        battle.switch(what)
+                    else:
+                        battle.use(what)
                 else:
                     battle.skip()
             if battle.winner is not None:
                 break
             view = TurnView(battle)
-            await message.edit(embed=duel_embed(battle, dice, art), view=view)
+            embed, files = await card()
+            extra = {"attachments": files} if files is not None else {}
+            await message.edit(embed=embed, view=view, **extra)
 
         winner, loser = battle.sides[battle.winner], battle.sides[1 - battle.winner]
-        result = (f"🏆 **{winner.character['name']}** wins it for"
-                  f" <@{winner.user_id}>!")
+        result = (f"🏆 **{winner.name}**'s team wins it with"
+                  f" **{winner.fighter.name}** still standing!")
         if bet:
             # shortcut: the loser pays what they still hold at the end; their
             # balance is not held during the fight, so spending it mid-duel
@@ -325,115 +395,167 @@ class Games(commands.Cog):
             db.add_karuda(gid, winner.user_id, paid)
             result += f" They take **{paid:,}** karuda from <@{loser.user_id}>."
         battle.log.append(result)
-        await message.edit(embed=duel_embed(battle, dice, art), view=None)
+
+        # Battle XP for everyone who was sent out. shortcut: two accounts can
+        # farm it against each other; cap XP per day if that shows up.
+        for index, team in enumerate(battle.sides):
+            gain = duel.XP_WIN if index == battle.winner else duel.XP_LOSS
+            for fighter in team.members:
+                if not fighter.fought:
+                    continue
+                level, xp = db.duel_level(gid, fighter.character["id"])
+                new_level, new_xp = duel.add_xp(
+                    level, xp, gain + duel.XP_KO * fighter.kos)
+                db.set_duel_level(gid, fighter.character["id"], new_level, new_xp)
+                if new_level > level:
+                    battle.log.append(f"⬆️ **{fighter.name}** grew to Lv{new_level}!")
+        battle.log = battle.log[-8:]
+        embed, _ = await card(last=8)
+        await message.edit(embed=embed,
+                           view=None)
         ctx.did = True  # for the tutorial
 
-    @commands.command(name="abilities", aliases=["moves"])
+    @commands.command(name="team", aliases=["duelteam"])
     @commands.guild_only()
-    async def abilities(self, ctx):
-        """Your duel moves, what they cost and what the next level costs."""
+    async def team(self, ctx, *, names: str = None):
+        """`$team A, B, C` — who you send into duels, lead first."""
         db = self.bot.db
         gid = ctx.guild.id
-        known = db.duel_moves(gid, ctx.author.id, duel.STARTERS)
         p = ctx.clean_prefix
+        if names and names.strip().lower() in ("clear", "reset", "none"):
+            db.set_player_pref(gid, ctx.author.id, "duel_team", "")
+            await ctx.send("Team cleared: duels will send your showcase and"
+                           " most valuable characters.")
+            return
+        if names:
+            picked, missing = [], []
+            for name in (n.strip() for n in names.split(",")):
+                if not name:
+                    continue
+                character = self._owned(gid, ctx.author.id, name)
+                if character is None:
+                    missing.append(name)
+                elif character["id"] not in picked:
+                    picked.append(character["id"])
+            if missing:
+                await ctx.send("Not in your harem: " + ", ".join(
+                    f"`{m}`" for m in missing) + ". Separate names with commas.")
+                return
+            if len(picked) > duel.TEAM_MAX:
+                await ctx.send(f"A team holds {duel.TEAM_MAX} at most.")
+                return
+            db.set_player_pref(gid, ctx.author.id, "duel_team",
+                               ",".join(map(str, picked)))
+
+        rows = self._lineup(gid, ctx.author.id, duel.TEAM_MAX)
+        if not rows:
+            await ctx.send("You have no characters yet. Roll and claim some first.")
+            return
+        saved = len(self._saved_team(gid, ctx.author.id))
         lines = []
-        for key, move in duel.MOVES.items():
-            if key in known:
-                level, equipped = known[key]
-                cost = duel.upgrade_cost(level)
-                tail = f"next level {cost:,}" if cost else "max level"
-                mark = "✅" if equipped else "▫️"
-                lines.append(f"{mark} {move.emoji} **{move.name}** Lv{level} — {move.what}"
-                             f" · {tail}")
-            else:
-                lines.append(f"🔒 {move.emoji} **{move.name}** — {move.what}"
-                             f" · {move.price:,} karuda")
+        for slot, row in enumerate(rows, 1):
+            f = self._fighter(gid, row)
+            moves = ", ".join(duel.MOVES[k].name for k in f.moves)
+            mark = "" if slot <= saved else " *(auto)*"
+            lines.append(f"`{slot}` {duel.TYPES[f.type]} **{f.name}** Lv{f.level}"
+                         f" · {f.max_hp} HP{mark}\n   {moves}")
         embed = discord.Embed(
-            title="Duel moves",
+            title=f"{ctx.author.display_name}'s duel team",
             description="\n".join(lines)
-            + f"\n\n✅ = in your {duel.LOADOUT} for a fight."
-              f" `{p}learn <move>` buys or levels one up, `{p}equip <move>` swaps it"
-              f" in or out.",
+            + f"\n\nThe first one leads. `{p}duel @someone 3v3` brings the first"
+              f" three. `{p}team A, B, C` sets it, `{p}abilities <name>` shows a"
+              f" kit, `{p}train <name>` levels one up.",
             colour=config.CARD_COLOUR,
         )
-        embed.set_footer(text=f"Balance {db.get_player(gid, ctx.author.id)['karuda']:,} karuda")
         await ctx.send(embed=embed)
 
-    @commands.command(name="learn", aliases=["buymove"])
+    @commands.command(name="abilities", aliases=["moves", "kit"])
     @commands.guild_only()
-    async def learn(self, ctx, *, move: str):
-        """Buy a duel move, or level one you have up."""
+    async def abilities(self, ctx, *, character: str = None):
+        """`$abilities [character]` — their type, moves and level."""
         db = self.bot.db
         gid = ctx.guild.id
-        found = duel.find_move(move)
-        if not found:
-            await ctx.send(f"No move called `{move}`. `{ctx.clean_prefix}abilities` lists them.")
-            return
-        known = db.duel_moves(gid, ctx.author.id, duel.STARTERS)
-        if found.key in known:
-            level = known[found.key][0]
-            cost = duel.upgrade_cost(level)
-            if cost is None:
-                await ctx.send(f"**{found.name}** is already level {duel.MAX_LEVEL}.")
-                return
-            level, equip = level + 1, known[found.key][1]
+        if character:
+            row = (self._owned(gid, ctx.author.id, character)
+                   or db.find_character_by_name(character))
         else:
-            cost, level = found.price, 1
-            equip = sum(e for _, e in known.values()) < duel.LOADOUT
-        if not db.buy_duel_move(gid, ctx.author.id, found.key, level, cost, equip):
-            await ctx.send(f"**{found.name}** Lv{level} costs **{cost:,}** karuda.")
+            rows = self._lineup(gid, ctx.author.id, 1)
+            row = rows[0] if rows else None
+        if not row:
+            await ctx.send(f"No character matching `{character}`." if character
+                           else "You have no characters yet.")
             return
-        note = "" if equip or level > 1 else (
-            f" Your {duel.LOADOUT} slots are full: `{ctx.clean_prefix}equip` to swap it in.")
-        await ctx.send(f"{found.emoji} **{found.name}** is now level {level}"
-                       f" (-{cost:,} karuda).{note}")
+        f = self._fighter(gid, row)
+        level, xp = db.duel_level(gid, row["id"])
+        beats = duel.STRONG[f.type]
+        weak_to = [t for t, target in duel.STRONG.items() if target == f.type]
+        lines = []
+        for key in f.moves:
+            move = duel.MOVES[key]
+            lines.append(f"{move.emoji} **{move.name}** — {move.what}")
+        cost = duel.level_cost(level)
+        if cost:
+            growth = (f"XP {xp}/{duel.xp_to_next(level)} to Lv{level + 1},"
+                      f" or `{ctx.clean_prefix}train` for {cost:,} karuda.")
+        else:
+            growth = "Max level."
+        embed = discord.Embed(
+            title=f"{duel.TYPES[f.type]} {f.name} — Lv{level}",
+            description=(
+                f"**{f.type.title()}** type · **{f.max_hp} HP** (rarer = more)\n"
+                f"Strong against {duel.TYPES[beats]} {beats.title()},"
+                f" weak to " + ", ".join(f"{duel.TYPES[t]} {t.title()}" for t in weak_to)
+                + f"\nMoves hit x{duel.strength(level):.2f} at this level.\n\n"
+                + "\n".join(lines) + f"\n\n{growth}"
+            ),
+            colour=config.CARD_COLOUR,
+        )
+        embed.set_footer(text=row["series"])
+        await ctx.send(embed=embed, **utils.art_on(embed, row["image_url"]))
 
-    @commands.command(name="equip")
+    @commands.command(name="train", aliases=["levelup"])
     @commands.guild_only()
-    async def equip(self, ctx, *, move: str):
-        """Take a duel move into fights, or leave it out."""
+    async def train(self, ctx, *, character: str):
+        """`$train <character>` — spend karuda on a duel level."""
         db = self.bot.db
         gid = ctx.guild.id
-        found = duel.find_move(move)
-        known = db.duel_moves(gid, ctx.author.id, duel.STARTERS)
-        if not found or found.key not in known:
-            await ctx.send(f"You don't know `{move}`. `{ctx.clean_prefix}abilities` lists yours.")
+        row = self._owned(gid, ctx.author.id, character)
+        if not row:
+            await ctx.send(f"No `{character}` in your harem.")
             return
-        count = sum(e for _, e in known.values())
-        if known[found.key][1]:
-            if count <= 1:
-                await ctx.send("Keep at least one move.")
-                return
-            db.equip_duel_move(gid, ctx.author.id, found.key, False)
-            await ctx.send(f"**{found.name}** is out ({count - 1}/{duel.LOADOUT}).")
-        elif count >= duel.LOADOUT:
-            await ctx.send(f"All {duel.LOADOUT} slots are full. Equip one of them to take it out first.")
-        else:
-            db.equip_duel_move(gid, ctx.author.id, found.key, True)
-            await ctx.send(f"**{found.name}** is in ({count + 1}/{duel.LOADOUT}).")
+        level, _ = db.duel_level(gid, row["id"])
+        cost = duel.level_cost(level)
+        if cost is None:
+            await ctx.send(f"**{row['name']}** is already level {duel.MAX_LEVEL}.")
+            return
+        if not db.buy_duel_level(gid, ctx.author.id, row["id"], level + 1, cost):
+            await ctx.send(f"Lv{level + 1} for **{row['name']}** costs **{cost:,}** karuda.")
+            return
+        await ctx.send(f"⬆️ **{row['name']}** trained to Lv{level + 1} (-{cost:,} karuda)."
+                       f" Their moves now hit x{duel.strength(level + 1):.2f}.")
 
 
-def duel_embed(battle, dice: str, art) -> discord.Embed:
-    """The fight as it stands: dice, both HP bars, the last few moves."""
+def duel_embed(battle, dice: str, art, last: int = 4) -> discord.Embed:
+    """The fight as it stands: both sides' active character, HP bars, who
+    is left on each bench, and the last few moves."""
     a, b = battle.sides
+    whose = ""
     if battle.winner is None:
-        whose = f"\n\n▶️ **{battle.current.name}**'s turn — pick a move."
-    else:
-        whose = ""
+        team = battle.current
+        whose = (f"\n\n▶️ **{team.name}** — pick who to send out." if team.must_switch
+                 else f"\n\n▶️ **{team.name}**'s turn — attack, or switch.")
     embed = discord.Embed(
-        title=f"{a.character['name']} vs {b.character['name']}",
-        description=dice + "\n\n" + "\n".join(battle.log[-4:]) + whose,
+        title=f"{a.name} vs {b.name}",
+        description=dice + "\n\n" + "\n".join(battle.log[-last:]) + whose,
         colour=config.CLAIMED_COLOUR if battle.winner is not None else config.CARD_COLOUR,
     )
-    for side in (a, b):
-        status = ""
-        if side.guard:
-            status += " 🛡️"
-        if side.power > 1:
-            status += " 🔥"
+    for team in (a, b):
+        f = team.fighter
+        status = (" 🛡️" if f.guard else "") + (" 💪" if f.power > 1 else "")
+        left = "".join("🟢" if m.hp > 0 else "⚫" for m in team.members)
         embed.add_field(
-            name=f"{side.character['name']}{status}",
-            value=f"{side.name}\n`{duel.hp_bar(side.hp, side.max_hp)}` {side.hp}/{side.max_hp} HP",
+            name=f"{duel.TYPES[f.type]} {f.name} Lv{f.level}{status}",
+            value=f"{team.name} {left}\n`{duel.hp_bar(f.hp, f.max_hp)}` {f.hp}/{f.max_hp} HP",
         )
     # Like the games it copies: the challenger big at the bottom, the other
     # side small in the corner.
@@ -445,24 +567,45 @@ def duel_embed(battle, dice: str, art) -> discord.Embed:
 
 
 class TurnView(discord.ui.View):
-    """One turn's buttons. Only the player on turn can press them."""
+    """One turn's controls: the active character's moves, a menu to switch,
+    and Give up. Only the player on turn can use them. Moves that would be
+    super effective are green, resisted ones grey, as a hint."""
 
     def __init__(self, battle, timeout: float = TURN_SECONDS):
         super().__init__(timeout=timeout)
         self.battle = battle
         self.choice = None
-        me = battle.current
-        for key, level in me.moves.items():
-            move = duel.MOVES[key]
-            ready = me.ready(key)
-            button = discord.ui.Button(
-                label=f"{move.name} Lv{level}" if ready else f"{move.name} (resting)",
-                emoji=move.emoji, disabled=not ready,
-                style=discord.ButtonStyle.primary,
+        team = battle.current
+        me, foe = team.fighter, battle.other.fighter
+        if not team.must_switch:
+            for key in me.moves:
+                move = duel.MOVES[key]
+                ready = me.ready(key)
+                times = duel.effectiveness(move.type, foe.type)
+                style = (discord.ButtonStyle.success if times > 1
+                         else discord.ButtonStyle.secondary if times < 1
+                         else discord.ButtonStyle.primary)
+                button = discord.ui.Button(
+                    label=move.name if ready else f"{move.name} (resting)",
+                    emoji=move.emoji, disabled=not ready, style=style, row=0,
+                )
+                button.callback = self._picked(("move", key))
+                self.add_item(button)
+        bench = team.bench()
+        if bench:
+            menu = discord.ui.Select(
+                placeholder="Send out..." if team.must_switch else "Switch to...",
+                options=[discord.SelectOption(
+                    label=team.members[i].name[:100], value=str(i),
+                    emoji=duel.TYPES[team.members[i].type],
+                    description=(f"{team.members[i].type.title()} · Lv{team.members[i].level}"
+                                 f" · {team.members[i].hp}/{team.members[i].max_hp} HP"),
+                ) for i in bench],
+                row=1,
             )
-            button.callback = self._picked(key)
-            self.add_item(button)
-        give_up = discord.ui.Button(label="Give up", style=discord.ButtonStyle.danger)
+            menu.callback = self._switched(menu)
+            self.add_item(menu)
+        give_up = discord.ui.Button(label="Give up", style=discord.ButtonStyle.danger, row=2)
         give_up.callback = self._give_up
         self.add_item(give_up)
 
@@ -472,9 +615,16 @@ class TurnView(discord.ui.View):
             return False
         return True
 
-    def _picked(self, key):
+    def _picked(self, choice):
         async def callback(interaction: discord.Interaction):
-            self.choice = key
+            self.choice = choice
+            await interaction.response.defer()
+            self.stop()
+        return callback
+
+    def _switched(self, menu):
+        async def callback(interaction: discord.Interaction):
+            self.choice = ("switch", int(menu.values[0]))
             await interaction.response.defer()
             self.stop()
         return callback

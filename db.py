@@ -75,9 +75,8 @@ CREATE TABLE IF NOT EXISTS player_items (
     PRIMARY KEY (guild_id, user_id, item)
 );
 
--- Duel moves a player has learned, at their level. Strike and Guard are
--- free and get a row the first time somebody looks; the rest are bought
--- with karuda. `equipped` marks the four (at most) they take into a fight.
+-- The old player-wide duel move shop. Retired when duels became team
+-- fights: rows left here are refunded in karuda at startup and deleted.
 CREATE TABLE IF NOT EXISTS duel_moves (
     guild_id INTEGER NOT NULL,
     user_id  INTEGER NOT NULL,
@@ -85,6 +84,16 @@ CREATE TABLE IF NOT EXISTS duel_moves (
     level    INTEGER NOT NULL DEFAULT 1,
     equipped INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id, move)
+);
+
+-- A character's duel level and XP in one server. Kept per character rather
+-- than per player, so a trained character stays trained when traded.
+CREATE TABLE IF NOT EXISTS duel_levels (
+    guild_id     INTEGER NOT NULL,
+    character_id INTEGER NOT NULL,
+    level        INTEGER NOT NULL DEFAULT 1,
+    xp           INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, character_id)
 );
 
 -- One row per substep somebody has finished. Substeps inside a step may be
@@ -2899,6 +2908,7 @@ class Database:
                 ("badges", "badges"),
                 ("items", "player_items"),
                 ("duel moves", "duel_moves"),
+                ("duel levels", "duel_levels"),
                 ("tutorial steps", "tutorial_progress"),
                 ("preferences", "player_prefs"),
                 ("keys", "character_keys"),
@@ -3984,29 +3994,50 @@ class Database:
         self.conn.commit()
         return self.item_count(guild_id, user_id, item)
 
-    def duel_moves(self, guild_id: int, user_id: int, starters=()) -> dict:
-        """move -> (level, equipped). The free `starters` are handed over,
-        equipped, the first time a player has none at all."""
-        rows = self.conn.execute(
-            "SELECT move, level, equipped FROM duel_moves"
-            " WHERE guild_id = ? AND user_id = ?",
-            (guild_id, user_id),
-        ).fetchall()
-        if not rows and starters:
-            with self.conn:
-                self.conn.executemany(
-                    "INSERT OR IGNORE INTO duel_moves"
-                    " (guild_id, user_id, move, level, equipped)"
-                    " VALUES (?, ?, ?, 1, 1)",
-                    [(guild_id, user_id, move) for move in starters],
-                )
-            return {move: (1, True) for move in starters}
-        return {r["move"]: (r["level"], bool(r["equipped"])) for r in rows}
+    def refund_duel_moves(self, refund) -> dict:
+        """Pay back the retired duel move shop: `refund(move, level)` is what
+        one row cost. Returns (guild_id, user_id) -> karuda paid, and
+        deletes the rows, so running it again pays nothing."""
+        paid = {}
+        with self.conn:
+            for row in self.conn.execute(
+                    "SELECT guild_id, user_id, move, level FROM duel_moves"
+            ).fetchall():
+                who = (row["guild_id"], row["user_id"])
+                paid[who] = paid.get(who, 0) + refund(row["move"], row["level"])
+            for (guild_id, user_id), amount in paid.items():
+                if amount:
+                    self.conn.execute(
+                        "UPDATE players SET karuda = karuda + ?"
+                        " WHERE guild_id = ? AND user_id = ?",
+                        (amount, guild_id, user_id),
+                    )
+            self.conn.execute("DELETE FROM duel_moves")
+        return {who: amount for who, amount in paid.items() if amount}
 
-    def buy_duel_move(self, guild_id: int, user_id: int, move: str,
-                      level: int, cost: int, equip: bool = False) -> bool:
-        """Pay `cost` karuda and set the move to `level`, both or neither.
-        False means they could not afford it."""
+    def duel_level(self, guild_id: int, character_id: int) -> tuple:
+        """(level, xp) of a character's duel training here; (1, 0) if none."""
+        row = self.conn.execute(
+            "SELECT level, xp FROM duel_levels"
+            " WHERE guild_id = ? AND character_id = ?",
+            (guild_id, character_id),
+        ).fetchone()
+        return (row["level"], row["xp"]) if row else (1, 0)
+
+    def set_duel_level(self, guild_id: int, character_id: int,
+                       level: int, xp: int):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO duel_levels (guild_id, character_id, level, xp)"
+                " VALUES (?, ?, ?, ?) ON CONFLICT (guild_id, character_id)"
+                " DO UPDATE SET level = excluded.level, xp = excluded.xp",
+                (guild_id, character_id, level, xp),
+            )
+
+    def buy_duel_level(self, guild_id: int, user_id: int, character_id: int,
+                       level: int, cost: int) -> bool:
+        """Pay `cost` karuda and set the character to `level` with no XP,
+        both or neither. False means they could not afford it."""
         self.get_player(guild_id, user_id)
         with self.conn:
             paid = self.conn.execute(
@@ -4017,21 +4048,12 @@ class Database:
             if not paid:
                 return False
             self.conn.execute(
-                "INSERT INTO duel_moves (guild_id, user_id, move, level, equipped)"
-                " VALUES (?, ?, ?, ?, ?) ON CONFLICT (guild_id, user_id, move)"
-                " DO UPDATE SET level = excluded.level",
-                (guild_id, user_id, move, level, int(equip)),
+                "INSERT INTO duel_levels (guild_id, character_id, level, xp)"
+                " VALUES (?, ?, ?, 0) ON CONFLICT (guild_id, character_id)"
+                " DO UPDATE SET level = excluded.level, xp = 0",
+                (guild_id, character_id, level),
             )
         return True
-
-    def equip_duel_move(self, guild_id: int, user_id: int, move: str,
-                        equipped: bool):
-        with self.conn:
-            self.conn.execute(
-                "UPDATE duel_moves SET equipped = ?"
-                " WHERE guild_id = ? AND user_id = ? AND move = ?",
-                (int(equipped), guild_id, user_id, move),
-            )
 
     def item_count(self, guild_id: int, user_id: int, item: str) -> int:
         row = self.conn.execute(
