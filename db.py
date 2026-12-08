@@ -3767,6 +3767,56 @@ class Database:
         ).fetchone()
         return bool(row and (row["deepest"] or 0) >= last_step + self.QUEST_ROWS)
 
+    def merge_tutorial_chapters(self, pairs: int) -> int:
+        """One-off move of everyone's progress when the first 2 * `pairs`
+        chapters were merged two into one, and the chapters after them moved
+        down by `pairs`. Runs once (a flag in guild 0); returns how many
+        players' current step moved.
+
+        Finished substeps follow their chapter. A merged chapter counts as
+        paid only if both halves were: someone paid for the first half alone
+        is paid the whole merged reward when they finish it, which gives a
+        little back rather than taking anything away.
+        """
+        flag = self.PREF_PREFIX + "tuto_merged"
+        if self.conn.execute(
+                "SELECT 1 FROM guild_settings WHERE guild_id = 0 AND key = ?",
+                (flag,)).fetchone():
+            return 0
+        base, top = self.QUEST_ROWS, 2 * pairs
+
+        def moved(step: int) -> int:
+            return (step + 1) // 2 if step <= top else step - pairs
+
+        kept, paid = {}, {}
+        for row in self.conn.execute(
+                "SELECT guild_id, user_id, step, substep, done_at"
+                " FROM tutorial_progress WHERE step > ?", (base,)).fetchall():
+            new = moved(row["step"] - base)
+            if row["substep"] == "_paid":
+                who = (row["guild_id"], row["user_id"], new)
+                paid[who] = paid.get(who, 0) + 1
+                continue
+            key = (row["guild_id"], row["user_id"], new, row["substep"])
+            kept[key] = max(kept.get(key, 0), row["done_at"])
+        for (guild_id, user_id, new), count in paid.items():
+            if new > pairs or count == 2:
+                kept[(guild_id, user_id, new, "_paid")] = 0
+        with self.conn:
+            self.conn.execute("DELETE FROM tutorial_progress WHERE step > ?", (base,))
+            self.conn.executemany(
+                "INSERT INTO tutorial_progress (guild_id, user_id, step, substep, done_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                [(g, u, n + base, sub, at) for (g, u, n, sub), at in kept.items()])
+            players = self.conn.execute(
+                "UPDATE players SET quest_step = CASE WHEN quest_step <= ?"
+                " THEN (quest_step + 1) / 2 ELSE quest_step - ? END"
+                " WHERE quest_step > 1", (top, pairs)).rowcount
+            self.conn.execute(
+                "INSERT INTO guild_settings (guild_id, key, value) VALUES (0, ?, 1)",
+                (flag,))
+        return players
+
     # ---------- harem management ----------
 
     def harem_filtered(self, guild_id: int, user_id: int, order: str = "likes",

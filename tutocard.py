@@ -178,33 +178,42 @@ def _corners(d, box, colour, size=18, width=4):
 
 
 def _panel(d, page: dict):
-    """The framed list of challenges for the chapter being read."""
+    """The framed list of challenges for the chapter being read: one column
+    for a short chapter, two side by side for a long one."""
     box = (PANEL_X0, 96, PANEL_X1, 556)
     d.rectangle(box, fill=(22, 28, 50), outline=(70, 96, 140), width=2)
     _corners(d, box, CYAN)
     subs = page["substeps"]
-    rows = max(1, len(subs))
-    row_h = min(80, (box[3] - box[1] - 40) // rows)
-    # A short chapter sits in the middle of the frame rather than the top.
-    y = box[1] + (box[3] - box[1] - rows * row_h) // 2
-    for sub in subs:
-        cy = y + row_h / 2
+    columns = 2 if len(subs) > 6 else 1
+    per_column = max(1, math.ceil(len(subs) / columns))
+    row_h = min(80, (box[3] - box[1] - 40) // per_column)
+    col_w = (box[2] - box[0] - 30) // columns
+    top = box[1] + (box[3] - box[1] - per_column * row_h) // 2
+    hint_size = 18 if columns == 1 else 16
+    for index, sub in enumerate(subs):
+        x = box[0] + 10 + (index // per_column) * col_w
+        cy = top + (index % per_column) * row_h + row_h / 2
         if sub["done"]:
-            _tick(d, PANEL_X0 + 40, cy, 14, GREEN)
+            _tick(d, x + 28, cy - 8, 13, GREEN)
             title_colour, hint_colour = DIM, FAINT
         else:
-            d.ellipse((PANEL_X0 + 26, cy - 14, PANEL_X0 + 54, cy + 14),
+            d.ellipse((x + 15, cy - 21, x + 41, cy + 5),
                       outline=CYAN if not page["locked"] else FAINT, width=3)
             title_colour, hint_colour = WHITE, DIM
-        width = PANEL_X1 - PANEL_X0 - 100
-        _text(d, (PANEL_X0 + 72, cy - 11), _fit(sub["title"], 24, width), 24,
-              title_colour, "lm", bold=not sub["done"])
-        _text(d, (PANEL_X0 + 72, cy + 15), _fit(sub["hint"], 18, width), 18,
-              hint_colour, "lm")
+        width = col_w - 70
+        title = _fit(sub["title"], 22, width)
+        _text(d, (x + 56, cy - 12), title, 22, title_colour, "lm", bold=not sub["done"])
         if sub["done"]:
-            tw = _font(24).getlength(_fit(sub["title"], 24, width))
-            d.line((PANEL_X0 + 72, cy - 11, PANEL_X0 + 72 + tw, cy - 11), fill=DIM, width=2)
-        y += row_h
+            d.line((x + 56, cy - 12, x + 56 + _font(22).getlength(title), cy - 12),
+                   fill=DIM, width=2)
+        # Two short lines of hint in a two-column panel, one long one alone.
+        lines = (_wrap(sub["hint"], hint_size, width, 2) if columns == 2
+                 else [_fit(sub["hint"], hint_size, width)])
+        for n, line in enumerate(lines):
+            if n == len(lines) - 1 and len(lines) == 2 and                     " ".join(lines) != drawable(sub["hint"]):
+                line = _fit(line + " ...", hint_size, width)
+            _text(d, (x + 56, cy + 12 + n * (hint_size + 2)), line, hint_size,
+                  hint_colour, "lm")
     if page["locked"]:
         _lock(d, PANEL_X1 - 40, box[1] + 34, GOLD)
 

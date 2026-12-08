@@ -19,6 +19,7 @@ step nine with it already finished and learn nothing.
 import asyncio
 import io
 import re
+import string
 
 import discord
 from discord.ext import commands
@@ -33,6 +34,12 @@ DONE = "✅"
 class Tutorial(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+
+    async def cog_load(self):
+        # The twenty main chapters became ten; move everyone's progress once.
+        moved = self.bot.db.merge_tutorial_chapters(tutorial.MERGED_PAIRS)
+        if moved:
+            print(f"[tutorial] moved {moved} players onto the merged chapters")
 
     # ------------------------------------------------------------ progress
 
@@ -207,7 +214,7 @@ class Tutorial(commands.Cog):
         chapters = [{"number": n, "title": tutorial.step(n)["title"], "state": state(n)}
                     for n in range(1, tutorial.TOTAL_STEPS + 1)]
         substeps = [{
-            "title": sub["title"].title(),
+            "title": string.capwords(sub["title"].lower()),
             "hint": _plain(sub["text"], prefix),
             "done": sub["key"] in done,
         } for sub in entry["substeps"]]

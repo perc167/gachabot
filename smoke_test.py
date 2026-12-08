@@ -2899,8 +2899,8 @@ async def main():
     # 20j8. The tutorial: the data has to be real and the engine has to pay.
     import tutorial as tutomod
 
-    check("the tutorial has 20 chapters and 10 Pro tiers",
-          (tutomod.MAIN_STEPS, tutomod.TOTAL_STEPS) == (20, 30),
+    check("the tutorial has 10 chapters and 10 Pro tiers",
+          (tutomod.MAIN_STEPS, tutomod.TOTAL_STEPS) == (10, 20),
           str((tutomod.MAIN_STEPS, tutomod.TOTAL_STEPS)))
     check("each Pro tier pays more than the one before",
           all(tutomod.step(n)["reward"]["karuda"]
@@ -3000,8 +3000,8 @@ async def main():
     check("a reset cannot be used to get paid twice",
           not tdb.finish_substep(GUILD, ALICE, 1, "_paid"))
     tdb.set_setting(GUILD, "max_marriages", 5)
-    own20 = next(s for s in tutomod.substeps_for(16) if s["key"] == "own20")
-    pay = next(s for s in tutomod.substeps_for(16) if s["key"] == "pay")
+    own20 = next(s for s in tutomod.substeps_for(8) if s["key"] == "own20")
+    pay = next(s for s in tutomod.substeps_for(8) if s["key"] == "pay")
     refused = type("Ctx", (), {})()
     paid = type("Ctx", (), {"did": True})()
     check("a refused command does not tick a spend goal",
@@ -3018,6 +3018,35 @@ async def main():
           not any(sub.get("skippable")
                   for n in range(tutomod.MAIN_STEPS + 1, tutomod.TOTAL_STEPS + 1)
                   for sub in tutomod.substeps_for(n)))
+
+    # The one-off merge of twenty chapters into ten moves progress across.
+    mdb = dbmod.Database(os.path.join(tempfile.mkdtemp(), "merge.db"))
+    q = mdb.QUEST_ROWS
+    for uid, step in ((1, 4), (2, 3), (3, 25)):
+        mdb.set_tuto_step(GUILD, uid, step)
+    old_rows = [(1, 3, "_paid"), (1, 3, "like5"), (1, 4, "dk"),
+                (2, 1, "_paid"), (2, 2, "_paid"), (2, 3, "info"),
+                (3, 21, "_paid"), (3, 25, "own230"), (3, 2, "old-tutorial")]
+    for uid, step, sub in old_rows:
+        mdb.conn.execute("INSERT INTO tutorial_progress (guild_id, user_id, step, substep)"
+                         " VALUES (?, ?, ?, ?)",
+                         (GUILD, uid, step + (q if sub != "old-tutorial" else 0), sub))
+    mdb.conn.commit()
+    check("merge: everyone's step moves", mdb.merge_tutorial_chapters(10) == 3
+          and [mdb.tuto_step(GUILD, u) for u in (1, 2, 3)] == [2, 2, 15])
+    check("merge: finished substeps follow their chapter",
+          mdb.finished_substeps(GUILD, 1, 2) == {"like5", "dk"}
+          and mdb.finished_substeps(GUILD, 2, 1) == {"_paid"}
+          and mdb.finished_substeps(GUILD, 2, 2) == {"info"}
+          and mdb.finished_substeps(GUILD, 3, 11) == {"_paid"}
+          and mdb.finished_substeps(GUILD, 3, 15) == {"own230"},
+          str([mdb.finished_substeps(GUILD, 1, 2), mdb.finished_substeps(GUILD, 2, 2)]))
+    check("merge: rows from the older tutorial are left alone",
+          mdb.conn.execute("SELECT COUNT(*) FROM tutorial_progress WHERE step < ?",
+                           (q,)).fetchone()[0] == 1)
+    check("merge: it only ever runs once",
+          mdb.merge_tutorial_chapters(10) == 0 and mdb.tuto_step(GUILD, 1) == 2)
+    mdb.close()
     tdb.close()
 
     # 20j9. Rolls reset for everybody at once.
@@ -4904,7 +4933,8 @@ async def main():
     check("tuto: buttons page through, with a chapter menu",
           [getattr(c, "label", None) for c in tview.children][:4]
           == ["Back", "Current (1)", "Next", "Pro tiers"]
-          and tview.children[0].disabled and len(tview.children[4].options) == 25)
+          and tview.children[0].disabled
+          and len(tview.children[4].options) == tutorial_mod.TOTAL_STEPS)
 
     await b.close()
 

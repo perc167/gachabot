@@ -4,9 +4,13 @@ Built the way Mudae's is. A step holds several substeps; they can be done in
 any order, and the step is only finished when every one of them is. Finishing
 a step pays a reward and opens the next.
 
-Twenty main chapters walk through the gacha commands, with totals to reach
+Ten main chapters walk through the gacha commands, with totals to reach
 ("own 20") along the way so a chapter takes real play. The ten Pro tiers after
 them are totals only, each harder and better paid than the last.
+
+There used to be twenty smaller chapters; each pair became one so a page
+holds a real list of challenges. MERGED_PAIRS is how many pairs that was,
+for the one-off move of everyone's progress (db.merge_tutorial_chapters).
 
 Three rules worth stating because they are easy to get wrong:
 
@@ -106,7 +110,7 @@ def _chapter(title, reward, *substeps):
 
 STEPS = [
     _chapter(
-        "First Claim", {"karuda": 300},
+        "First Claim", {"karuda": 700},
         _do("roll", "ROLL A CHARACTER",
             "Type `{p}w` for a woman or `{p}h` for a man. `{p}m` is either.",
             "roll", "waifu", "husbando", "wa", "wg", "ha", "hg", "ma", "mg"),
@@ -117,36 +121,27 @@ STEPS = [
          # A fully claimed server may have nobody left for a newcomer.
          "skippable": True},
         _do("harem", "OPEN YOUR HAREM", "Type `{p}mm`.", "harem"),
-    ),
-    _chapter(
-        "Your Timers", {"karuda": 400},
         _use("tu", "SEE EVERY TIMER", "Type `{p}tu`."),
         _use("mu", "CHECK YOUR CLAIM", "Type `{p}mu` for when you can claim."),
         _use("ru", "CHECK YOUR ROLLS", "Type `{p}ru` for the rolls you have left."),
     ),
     _chapter(
-        "Look Them Up", {"karuda": 500},
+        "Finding Favourites", {"karuda": 1000, "item": "greentea"},
         _use("info", "READ A CARD", "Type `{p}im <name>`."),
         _use("search", "SEARCH THE POOL", "Type `{p}search <name>`."),
         _use("series", "BROWSE A SERIES", "Type `{p}series <series>`."),
         _use("random", "MEET SOMEONE RANDOM", "Type `{p}random`."),
-    ),
-    _chapter(
-        "Wishes", {"karuda": 500, "item": "greentea"},
         _wish(3),
         _use("wishlist", "SEE YOUR WISHLIST", "Type `{p}wishlist`."),
         _use("wishedby", "SEE WHO ELSE IS WAITING", "Type `{p}wishedby <name>`."),
         _own(3),
     ),
     _chapter(
-        "Likes", {"karuda": 600},
+        "Likes & Karuda", {"karuda": 1300},
         _like(5),
         _use("likelist", "SEE YOUR LIKES", "Type `{p}likelist`."),
         _use("likepos", "FIND A LIKE RANK", "Type `{p}likepos <name>`."),
         _use("mostliked", "SEE THE MOST LIKED", "Type `{p}mostliked`."),
-    ),
-    _chapter(
-        "Money", {"karuda": 700},
         _do("dk", "TAKE YOUR DAILY",
             "Type `{p}dk`. Two shards appear and you keep one.", "dk"),
         _do("balance", "CHECK YOUR BALANCE", "Type `{p}k`.", "balance"),
@@ -155,14 +150,11 @@ STEPS = [
         _hold(1000),
     ),
     _chapter(
-        "Daily Reset", {"karuda": 800},
+        "Daily Routine", {"karuda": 1700},
         _use("daily", "BANK A ROLLS RESET", "Type `{p}daily`."),
         _use("us", "USE A ROLLS RESET", "Roll a few, then type `{p}us`."),
         _use("shop", "VISIT THE SHOP", "Type `{p}shop`."),
         _own(5),
-    ),
-    _chapter(
-        "Harem Tools", {"karuda": 900},
         _do("haremlist", "LIST YOUR HAREM", "Type `{p}mml`.", "haremlist"),
         _use("mmr", "SORT BY VALUE", "Type `{p}mmr`."),
         _use("sortmarry", "SET A DEFAULT ORDER", "Type `{p}sortmarry`."),
@@ -170,15 +162,12 @@ STEPS = [
         _use("firstmarry", "PICK A SHOWCASE", "Type `{p}firstmarry <name>`."),
     ),
     _chapter(
-        "Pictures", {"karuda": 1000},
+        "Pictures & Notes", {"karuda": 2000, "wish_slot": 1},
         _use("imagecount", "COUNT THE PICTURES", "Type `{p}imagecount <name>`."),
         _use("imglist", "LIST THE PICTURES", "Type `{p}imglist <name>`."),
         _use("changeimg", "CHOOSE A PICTURE", "Type `{p}c <name> | <number>`."),
         _use("smpos", "FIND THEIR PLACE", "Type `{p}smpos <name>`."),
         _own(8),
-    ),
-    _chapter(
-        "Notes", {"karuda": 1000, "wish_slot": 1},
         _note(3),
         _use("myalias", "TEACH A NICKNAME",
              "Type `{p}myalias <name> | <nickname>`."),
@@ -186,14 +175,11 @@ STEPS = [
         _use("infomarry", "SEE WHO OWNS SOMEONE", "Type `{p}infomarry <name>`."),
     ),
     _chapter(
-        "Better Wishes", {"karuda": 1200},
+        "Series Hunter", {"karuda": 2400, "item": "mixtea"},
         _use("starwish", "STAR A WISH", "Type `{p}starwish <name>`."),
         _use("wishsort", "SORT YOUR WISHES", "Type `{p}wishsort`."),
         _use("findwish", "SEARCH YOUR WISHES", "Type `{p}findwish <name>`."),
         _wish(6), _own(10),
-    ),
-    _chapter(
-        "Series Hunter", {"karuda": 1200, "item": "mixtea"},
         _use("castof", "STUDY A SERIES", "Type `{p}castof <series>`."),
         _use("unowned", "FIND WHO IS FREE", "Type `{p}unowned <series>`."),
         _use("wishseries", "WISH A SERIES", "Type `{p}wishseries <series>`."),
@@ -201,16 +187,13 @@ STEPS = [
         _use("topseries", "SEE TOP SERIES", "Type `{p}topseries`."),
     ),
     _chapter(
-        "Tea Time", {"karuda": 1400, "keys": 2},
+        "Tea & Bonds", {"karuda": 2900, "keys": 2},
         _use("tea", "OPEN THE CUPBOARD", "Type `{p}tea`."),
         _did("buytea", "BUY A TEA", "Type `{p}buytea red`, or another kind."),
         _did("drink", "DRINK A TEA",
              "Type a tea you hold, like `{p}redtea`.",
              "greentea", "blacktea", "redtea", "yellowtea", "mixtea"),
         _own(15),
-    ),
-    _chapter(
-        "Bonds", {"karuda": 1500},
         _did("key", "SPEND A KEY", "Type `{p}key` and pick one of yours."),
         _use("keys", "COUNT YOUR KEYS", "Type `{p}keys`."),
         _use("keyed", "SEE WHO IS KEYED", "Type `{p}keyed`."),
@@ -222,15 +205,12 @@ STEPS = [
         | {"key": "seesoulmate"},
     ),
     _chapter(
-        "Games", {"karuda": 1500},
+        "Games & Friends", {"karuda": 3200},
         _use("quiz", "PLAY THE QUIZ", "Type `{p}quiz`."),
         _did("slots", "SPIN THE SLOTS", "Type `{p}slots`."),
         _use("jankenpon", "ROCK PAPER SCISSORS", "Type `{p}rps rock`."),
         _use("alea", "ROLL A DICE", "Type `{p}alea`."),
         _hold(3000),
-    ),
-    _chapter(
-        "With Friends", {"karuda": 1700},
         _social("gift", "GIVE A CHARACTER", "Type `{p}gift @someone`."),
         _social("trade", "MAKE A TRADE", "Type `{p}trade @someone`."),
         _social("pay", "SEND KARUDA", "Type `{p}pay @someone <amount>`."),
@@ -239,16 +219,13 @@ STEPS = [
         _own(20),
     ),
     _chapter(
-        "Spending", {"karuda": 1800, "keys": 1},
+        "The Tower", {"karuda": 3800, "keys": 1, "wish_slot": 1},
         _did("buyrolls", "BUY ROLLS", "Type `{p}buyrolls`."),
         _did("resetclaim", "RESET YOUR CLAIM",
              "After claiming, type `{p}resetclaim`."),
         _did("wishslot", "BUY A WISH SLOT", "Type `{p}wishslot`."),
         _did("buybadge", "BUY A BADGE", "Type `{p}buybadge paper`."),
         _use("badges", "SEE YOUR BADGES", "Type `{p}badges`."),
-    ),
-    _chapter(
-        "The Tower", {"karuda": 2000, "wish_slot": 1},
         _use("tower", "VISIT THE TOWER", "Type `{p}kt`."),
         _use("towervalue", "PRICE THE FLOORS", "Type `{p}towervalue`."),
         _use("perks", "SEE YOUR PERKS", "Type `{p}perks`."),
@@ -256,7 +233,7 @@ STEPS = [
         _floor(1), _hold(5000),
     ),
     _chapter(
-        "Server Scene", {"karuda": 2500},
+        "Graduation", {"karuda": 6000, "keys": 2},
         _use("top", "BIGGEST HAREMS", "Type `{p}top`."),
         _use("topvalue", "RICHEST HAREMS", "Type `{p}topvalue`."),
         _use("topclaims", "MOST CLAIMED", "Type `{p}topclaims`."),
@@ -265,13 +242,13 @@ STEPS = [
         _use("serveroverview", "THE SERVER AT A GLANCE",
              "Type `{p}serveroverview`."),
         _use("profile", "YOUR PROFILE", "Type `{p}profile`."),
+        _own(30), _floor(2), _note(10), _like(20),
     ),
-    _chapter("Graduation", {"karuda": 3500, "keys": 2},
-             _own(30), _floor(2), _note(10), _like(20)),
 ]
 
 # Everything past this is a Pro tier, which is what $skiptuto skips to.
 MAIN_STEPS = len(STEPS)
+MERGED_PAIRS = MAIN_STEPS
 
 STEPS += [
     _chapter(f"Pro {numeral}", {"karuda": pay, "keys": keys},
