@@ -215,7 +215,7 @@ class Tutorial(commands.Cog):
                     for n in range(1, tutorial.TOTAL_STEPS + 1)]
         substeps = [{
             "title": string.capwords(sub["title"].lower()),
-            "hint": _plain(sub["text"], prefix),
+            "hint": (_commands(sub["text"], prefix) or [_plain(sub["text"], prefix)])[0],
             "done": sub["key"] in done,
         } for sub in entry["substeps"]]
         ticked = sum(s["done"] for s in substeps)

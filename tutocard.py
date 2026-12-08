@@ -20,8 +20,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from rankcard import _font, drawable
 
 WIDTH, HEIGHT = 1280, 800
-LIST_X0, LIST_X1 = 118, 462
-PANEL_X0, PANEL_X1 = 500, 1244
+LIST_X0, LIST_X1 = 100, 388
+PANEL_X0, PANEL_X1 = 418, 1254
 VISIBLE = 10                     # chapters shown in the list at once
 ROW_H, ROW_GAP = 58, 8
 
@@ -117,21 +117,21 @@ def _tick(d, cx, cy, r, fill, mark=(20, 26, 44)):
 
 def _rail(d, section: str):
     """The icon strip down the left: main chapters, then Pro tiers."""
-    d.rounded_rectangle((18, 18, 92, HEIGHT - 18), 14, fill=(30, 36, 58),
+    d.rounded_rectangle((14, 18, 82, HEIGHT - 18), 14, fill=(30, 36, 58),
                         outline=SLATE_EDGE, width=2)
     # A small emblem at the top, like an archive's crest.
-    d.regular_polygon((55, 62, 20), 4, rotation=45, fill=(60, 70, 104), outline=GOLD)
-    _star(d, 55, 62, 10, GOLD)
+    d.regular_polygon((48, 62, 20), 4, rotation=45, fill=(60, 70, 104), outline=GOLD)
+    _star(d, 48, 62, 10, GOLD)
     for y, key in ((170, "main"), (250, "pro")):
         active = key == section
         if active:
             # The selected tab sticks out past the rail, in cream.
-            d.rounded_rectangle((8, y - 32, 112, y + 32), 18, fill=CREAM)
+            d.rounded_rectangle((4, y - 32, 94, y + 32), 18, fill=CREAM)
         colour = INK if active else DIM
         if key == "main":
-            _book(d, 55, y, colour)
+            _book(d, 48, y, colour)
         else:
-            _star(d, 55, y, 22, colour)
+            _star(d, 48, y, 22, colour)
 
 
 def _list(d, chapters: list, selected: int):
@@ -151,8 +151,8 @@ def _list(d, chapters: list, selected: int):
         else:
             d.rounded_rectangle(box, 6, fill=SLATE, outline=SLATE_EDGE, width=1)
             colour = FAINT if state == "locked" else WHITE
-        label = _fit(f"{number}. {title}", 22, LIST_X1 - LIST_X0 - 80)
-        _text(d, (LIST_X0 + 16, y + ROW_H / 2), label, 22, colour, "lm", bold=True)
+        label = _fit(f"{number}. {title}", 25, LIST_X1 - LIST_X0 - 66)
+        _text(d, (LIST_X0 + 12, y + ROW_H / 2), label, 25, colour, "lm", bold=True)
         mx = LIST_X1 - 46
         if state == "done":
             _tick(d, mx, y + ROW_H / 2, 10, GREEN)
@@ -186,34 +186,29 @@ def _panel(d, page: dict):
     subs = page["substeps"]
     columns = 2 if len(subs) > 6 else 1
     per_column = max(1, math.ceil(len(subs) / columns))
-    row_h = min(80, (box[3] - box[1] - 40) // per_column)
-    col_w = (box[2] - box[0] - 30) // columns
+    row_h = min(84, (box[3] - box[1] - 24) // per_column)
+    col_w = (box[2] - box[0] - 20) // columns
     top = box[1] + (box[3] - box[1] - per_column * row_h) // 2
-    hint_size = 18 if columns == 1 else 16
+    title_size, hint_size = (34, 26) if columns == 1 else (28, 24)
     for index, sub in enumerate(subs):
         x = box[0] + 10 + (index // per_column) * col_w
         cy = top + (index % per_column) * row_h + row_h / 2
         if sub["done"]:
-            _tick(d, x + 28, cy - 8, 13, GREEN)
+            _tick(d, x + 26, cy - 12, 14, GREEN)
             title_colour, hint_colour = DIM, FAINT
         else:
-            d.ellipse((x + 15, cy - 21, x + 41, cy + 5),
+            d.ellipse((x + 12, cy - 26, x + 40, cy + 2),
                       outline=CYAN if not page["locked"] else FAINT, width=3)
-            title_colour, hint_colour = WHITE, DIM
-        width = col_w - 70
-        title = _fit(sub["title"], 22, width)
-        _text(d, (x + 56, cy - 12), title, 22, title_colour, "lm", bold=not sub["done"])
+            title_colour, hint_colour = WHITE, CYAN
+        width = col_w - 64
+        title = _fit(sub["title"], title_size, width)
+        _text(d, (x + 52, cy - 13), title, title_size, title_colour, "lm",
+              bold=not sub["done"])
         if sub["done"]:
-            d.line((x + 56, cy - 12, x + 56 + _font(22).getlength(title), cy - 12),
+            d.line((x + 52, cy - 13, x + 52 + _font(title_size).getlength(title), cy - 13),
                    fill=DIM, width=2)
-        # Two short lines of hint in a two-column panel, one long one alone.
-        lines = (_wrap(sub["hint"], hint_size, width, 2) if columns == 2
-                 else [_fit(sub["hint"], hint_size, width)])
-        for n, line in enumerate(lines):
-            if n == len(lines) - 1 and len(lines) == 2 and                     " ".join(lines) != drawable(sub["hint"]):
-                line = _fit(line + " ...", hint_size, width)
-            _text(d, (x + 56, cy + 12 + n * (hint_size + 2)), line, hint_size,
-                  hint_colour, "lm")
+        _text(d, (x + 52, cy + 17), _fit(sub["hint"], hint_size, width), hint_size,
+              hint_colour, "lm")
     if page["locked"]:
         _lock(d, PANEL_X1 - 40, box[1] + 34, GOLD)
 
@@ -221,26 +216,26 @@ def _panel(d, page: dict):
 def _footer(d, page: dict):
     """Title, progress and reward under the panel."""
     mid = (PANEL_X0 + PANEL_X1) / 2
-    _text(d, (mid, 596), page["title"], 38, WHITE, "mm", bold=True)
+    _text(d, (mid, 600), page["title"], 46, WHITE, "mm", bold=True)
     ticked, total = page["ticked"], page["total"]
     bar = (PANEL_X0 + 120, 640, PANEL_X1 - 120, 654)
     d.rounded_rectangle(bar, 7, fill=(40, 48, 72))
     if ticked:
         d.rounded_rectangle((bar[0], bar[1], bar[0] + (bar[2] - bar[0]) * ticked / total, bar[3]),
                             7, fill=GREEN if ticked == total else CYAN)
-    _text(d, (mid, 676), f"{ticked} of {total} challenges done", 20, DIM, "mm")
+    _text(d, (mid, 680), f"{ticked} of {total} challenges done", 26, DIM, "mm")
     reward = "Reward: "
-    font = _font(24)
-    lines = _wrap(page["reward"], 24, PANEL_X1 - PANEL_X0 - 200, 2)
+    font = _font(30)
+    lines = _wrap(page["reward"], 30, PANEL_X1 - PANEL_X0 - 160, 2)
     first = lines[0] if lines else ""
     width = font.getlength(reward) + font.getlength(first)
     x = mid - width / 2
-    _text(d, (x, 716), reward, 24, WHITE, "lm")
-    _text(d, (x + font.getlength(reward), 716), first, 24, GOLD, "lm", bold=True)
+    _text(d, (x, 722), reward, 30, WHITE, "lm")
+    _text(d, (x + font.getlength(reward), 722), first, 30, GOLD, "lm", bold=True)
     if len(lines) > 1:
-        _text(d, (mid, 746), lines[1], 24, GOLD, "mm", bold=True)
+        _text(d, (mid, 756), lines[1], 30, GOLD, "mm", bold=True)
     if page["status"]:
-        _text(d, (PANEL_X1, 770), page["status"], 18, FAINT, "rm")
+        _text(d, (PANEL_X1, 776), page["status"], 22, FAINT, "rm")
 
 
 def render(page: dict) -> bytes:
@@ -254,13 +249,13 @@ def render(page: dict) -> bytes:
     image = _sky(7)
     d = ImageDraw.Draw(image)
     _rail(d, page["section"])
-    _text(d, (LIST_X0, 56), page["heading"], 26, CREAM, "lm", bold=True)
+    _text(d, (LIST_X0, 56), page["heading"], 32, CREAM, "lm", bold=True)
     label = "Chapters finished: "
     count = f"{page['finished']} / {page['total_chapters']}"
-    font = _font(22)
+    font = _font(30)
     right = PANEL_X1
-    _text(d, (right, 56), count, 22, WHITE, "rm", bold=True)
-    _text(d, (right - font.getlength(count) - 4, 56), label, 22, GOLD, "rm")
+    _text(d, (right, 56), count, 30, WHITE, "rm", bold=True)
+    _text(d, (right - font.getlength(count) - 4, 56), label, 30, GOLD, "rm")
     _list(d, page["chapters"], page["selected"])
     _panel(d, page)
     _footer(d, page)
