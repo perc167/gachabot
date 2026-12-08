@@ -1438,6 +1438,20 @@ async def main():
           b.tree.get_command("vote") is not None
           and b.tree.get_command("votes") is None)
 
+    # $profile for someone who owns a badge: badges became a class and the
+    # card still indexed them like tuples, so it crashed for every owner.
+    import perks as perks_mod
+    db.add_badge(VG, VA, perks_mod.BADGES[0].key)
+    profile_ctx = NS(guild=NS(id=VG), author=NS(
+        id=VA, display_name="Voter",
+        display_avatar=NS(url="https://cdn.example/a.png")),
+        prefix="$", send=vote_send)
+    await b.get_cog("Profile").profile.callback(
+        b.get_cog("Profile"), profile_ctx, None)
+    shown = vote_sent[-1].get("embed")
+    check("$profile works for a badge owner",
+          shown is not None and any(f.name == "Progress" for f in shown.fields))
+
     # Adding Paper is one click away: buttons on $help and $invite, and a hello
     # when it joins a server.
     from cogs import profile as prof, about as ab

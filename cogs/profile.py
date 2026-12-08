@@ -130,8 +130,12 @@ class Profile(commands.Cog):
         )
 
         if owned_badges or player["tower_floor"]:
+            # Badges became a class; indexing [1] like the old tuples crashed
+            # $profile for anyone who owned one.
+            levels = db.badge_levels(gid, member.id)
             marks = " ".join(
-                perks.BADGES_BY_KEY[key][1]
+                utils.badge_icon(key, perks.BADGES_BY_KEY[key].fallback,
+                                 levels.get(key, 1))
                 for key in owned_badges
                 if key in perks.BADGES_BY_KEY
             )
