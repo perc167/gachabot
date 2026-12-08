@@ -103,6 +103,7 @@ class Profile(commands.Cog):
         embed.add_field(name="Characters", value=f"{len(harem):,}", inline=True)
         embed.add_field(name="Harem worth", value=f"{worth:,}", inline=True)
 
+        art = {}
         if harem:
             best = harem[0]
             embed.add_field(
@@ -112,8 +113,8 @@ class Profile(commands.Cog):
                       f" · #{best['like_rank']:,}",
                 inline=False,
             )
-            if best["image_url"]:
-                embed.set_image(url=best["image_url"])
+            await utils.have_art(best["image_url"])
+            art = utils.art_on(embed, best["image_url"])
 
         earned = perks.effective(db, gid, member.id)
         owned_badges = db.badges_of(gid, member.id)
@@ -160,7 +161,7 @@ class Profile(commands.Cog):
             if showcase["image_url"] and not str(
                     showcase["image_url"]).startswith(utils.LOCAL_ART):
                 embed.set_thumbnail(url=showcase["image_url"])
-        await ctx.send(embed=embed)
+        await ctx.send(embed=embed, **art)
 
     @commands.command(name="myid", aliases=["id"])
     async def myid(self, ctx, member: discord.Member = None):

@@ -107,9 +107,10 @@ class Games(commands.Cog):
                         f"Type the name. {QUIZ_SECONDS} seconds.",
             colour=config.CARD_COLOUR,
         )
-        embed.set_image(url=character["image_url"])
+        await utils.have_art(character["image_url"])
+        art = utils.art_on(embed, character["image_url"])
         embed.set_footer(text=f"Worth {reward:,} karuda")
-        await ctx.send(embed=embed)
+        await ctx.send(embed=embed, **art)
 
         self.running.add(ctx.channel.id)
         try:

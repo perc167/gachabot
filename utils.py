@@ -170,6 +170,20 @@ def art_reference(image_url):
     return image_url
 
 
+def art_on(embed, image_url) -> dict:
+    """Put a character's picture on an embed. Spread the result into send().
+
+    Bundled art is "local:<file>", which is not a URL: handed to set_image
+    raw, Discord refuses the whole message and the command just breaks.
+    """
+    if not image_url or (str(image_url).startswith(LOCAL_ART)
+                         and not local_art_path(image_url)):
+        return {}
+    embed.set_image(url=art_reference(image_url))
+    attachment = art_file(image_url)
+    return {"file": attachment} if attachment else {}
+
+
 def divorce_refund(db, guild_id: int, characters) -> int:
     """What letting these characters go hands back.
 

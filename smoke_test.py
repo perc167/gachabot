@@ -2011,6 +2011,22 @@ async def main():
     check("every bundled image is really in the repo",
           not absent, str(len(absent)) + " missing: " + ", ".join(absent[:5]))
     check("bundled art is actually used", len(bundled) > 0, str(len(bundled)))
+    # $profile and the quiz put "local:..." straight into set_image, and
+    # Discord refused the whole message.
+    card = discord.Embed()
+    sent = utils.art_on(card, bundled[0]["image_url"])
+    check("a bundled picture goes on as an attachment, never as local:",
+          str(card.image.url).startswith("attachment://") and "file" in sent)
+    sent["file"].close()
+    bare = discord.Embed()
+    check("a bundled picture that is gone leaves the card bare",
+          utils.art_on(bare, "local:not-here.jpg") == {} and not bare.image.url)
+    for cog_file in ("profile.py", "games.py"):
+        source = open(os.path.join(PROJECT, "cogs", cog_file),
+                      encoding="utf-8").read()
+        check(f"cogs/{cog_file} never sets a raw image_url",
+              'set_image(url=best["image_url"])' not in source
+              and 'set_image(url=character["image_url"])' not in source)
 
     # Kept art: a linked picture the bot has sent before, so Discord stops
     # fetching it and the picture arrives with the message instead of after.
