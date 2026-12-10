@@ -104,6 +104,32 @@ def _floor(floor):
                  needs={"build"})
 
 
+def _keyed(count):
+    def short(db, gid, uid):
+        return db.harem_size(gid, uid) < count
+    return _goal(f"keyed{count}", f"KEY {count} CHARACTERS",
+                 "`{p}key` and pick one of yours. `{p}keyed` lists them.",
+                 lambda db, g, u: len(db.keyed_characters(g, u)) >= count,
+                 needs={"key"}, blocked=short)
+
+
+def _keylevel(level):
+    return _goal(f"keylevel{level}", f"RAISE ONE KEY TO LEVEL {level}",
+                 "Spend `{p}key` on the same character again. `{p}keyed`"
+                 " shows the levels.",
+                 lambda db, g, u: any(row["level"] >= level
+                                      for row in db.keyed_characters(g, u)),
+                 needs={"key"})
+
+
+def _badges(levels):
+    return _goal(f"badges{levels}", f"EARN {levels} BADGE LEVELS",
+                 "`{p}buybadge <name>` buys the next level. `{p}badges` shows"
+                 " them all.",
+                 lambda db, g, u: sum(db.badge_levels(g, u).values()) >= levels,
+                 needs={"buybadge"})
+
+
 def _chapter(title, reward, *substeps):
     return {"title": title, "reward": reward, "substeps": list(substeps)}
 
@@ -250,20 +276,28 @@ STEPS = [
 MAIN_STEPS = len(STEPS)
 MERGED_PAIRS = MAIN_STEPS
 
+# Each Pro tier mixes a different handful of goals, so climbing them is not
+# the same three totals with bigger numbers. Keys like own75 keep the names
+# they had, so progress already made on a tier still counts.
 STEPS += [
-    _chapter(f"Pro {numeral}", {"karuda": pay, "keys": keys},
-             _own(own), _floor(floor), _hold(hold))
-    for numeral, own, floor, hold, pay, keys in (
-        ("I", 50, 3, 10_000, 8_000, 2),
-        ("II", 75, 4, 16_000, 12_000, 3),
-        ("III", 110, 5, 25_000, 20_000, 4),
-        ("IV", 160, 7, 40_000, 30_000, 6),
-        ("V", 230, 9, 60_000, 45_000, 8),
-        ("VI", 330, 11, 100_000, 70_000, 10),
-        ("VII", 480, 13, 160_000, 115_000, 13),
-        ("VIII", 700, 16, 260_000, 200_000, 18),
-        ("IX", 1000, 19, 450_000, 350_000, 26),
-        ("X", 1600, 23, 1_000_000, 700_000, 36),
+    _chapter(f"Pro {numeral}", {"karuda": pay, "keys": keys}, *goals)
+    for numeral, pay, keys, goals in (
+        ("I", 8_000, 2, (_own(50), _floor(3), _like(30), _badges(2))),
+        ("II", 12_000, 3, (_own(75), _hold(16_000), _keyed(3), _note(15))),
+        ("III", 20_000, 4, (_floor(5), _hold(25_000), _keylevel(3),
+                            _like(50))),
+        ("IV", 30_000, 6, (_own(160), _floor(7), _badges(6), _note(30))),
+        ("V", 45_000, 8, (_own(230), _hold(60_000), _keyed(10),
+                          _keylevel(5))),
+        ("VI", 70_000, 10, (_floor(11), _hold(100_000), _badges(10),
+                            _like(100))),
+        ("VII", 115_000, 13, (_own(480), _floor(13), _keyed(20), _note(60))),
+        ("VIII", 200_000, 18, (_own(700), _hold(260_000), _badges(16),
+                               _like(200))),
+        ("IX", 350_000, 26, (_floor(19), _hold(450_000), _badges(22),
+                             _keyed(35))),
+        ("X", 700_000, 36, (_own(1600), _floor(23), _hold(1_000_000),
+                            _badges(28))),
     )
 ]
 
