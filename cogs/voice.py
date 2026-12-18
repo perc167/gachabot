@@ -10,6 +10,9 @@ Separately, every minute anyone spends in any voice channel (bar the AFK
 one) is counted, for `$vc stats`, a leaderboard, and roles handed out at so
 many hours.
 
+The panel carries buttons for all of it, for people who'd rather not type.
+Each one runs the $vc command it's named after, so the two can't disagree.
+
 A session is saved when it starts, so a restart doesn't lose it. If the bot
 was down while someone left, there is no telling when they did, so that
 session is dropped rather than guessed at.
@@ -22,6 +25,7 @@ import discord
 from discord.ext import commands, tasks
 
 import config
+from cogs import slash
 
 log = logging.getLogger("gacha.voice")
 
@@ -47,6 +51,80 @@ def has_people(channel) -> bool:
     return any(not m.bot for m in channel.members)
 
 
+async def run_vc(interaction, text: str):
+    await slash.press(interaction, interaction.client.get_command("vc"), text)
+
+
+class AskModal(discord.ui.Modal):
+    """Asks for the one thing $vc rename and $vc limit need typed."""
+
+    def __init__(self, action: str, title: str, field: discord.ui.TextInput):
+        super().__init__(title=title)
+        self.action = action
+        self.field = field
+        self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await run_vc(interaction, f"{self.action} {self.field.value}")
+
+
+class PickMember(discord.ui.View):
+    """Asks who to permit, reject, ban, unban or transfer to."""
+
+    def __init__(self, action: str):
+        super().__init__()
+        self.action = action
+
+    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="Pick someone")
+    async def pick(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
+        await run_vc(interaction, f"{self.action} <@{select.values[0].id}>")
+
+
+class VcButton(discord.ui.Button):
+    def __init__(self, action: str, label: str, emoji: str, row: int):
+        # A fixed id, so a posted panel still works after a restart.
+        super().__init__(label=label, emoji=emoji, row=row, custom_id=f"paper:vc:{action}")
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction):
+        if self.action == "rename":
+            await interaction.response.send_modal(AskModal(
+                "rename", self.label, discord.ui.TextInput(label="Name", max_length=100)))
+        elif self.action == "limit":
+            await interaction.response.send_modal(AskModal(
+                "limit", self.label, discord.ui.TextInput(
+                    label="Pick a number from 0 (no cap) to 99.", max_length=2)))
+        elif self.action in ("permit", "reject", "ban", "unban", "transfer"):
+            await interaction.response.send_message(
+                self.label, view=PickMember(self.action), ephemeral=True)
+        else:
+            await run_vc(interaction, self.action)
+
+
+class VoicePanel(discord.ui.View):
+    """The buttons under the panel."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        for button in (
+            VcButton("lock", label="Lock", emoji="\U0001f512", row=0),
+            VcButton("unlock", label="Unlock", emoji="\U0001f513", row=0),
+            VcButton("hide", label="Hide", emoji="\U0001f648", row=0),
+            VcButton("unhide", label="Unhide", emoji="\U0001f441\ufe0f", row=0),
+            VcButton("rename", label="Rename", emoji="\u270f\ufe0f", row=1),
+            VcButton("limit", label="Limit", emoji="\U0001f522", row=1),
+            VcButton("claim", label="Claim", emoji="\U0001f451", row=1),
+            VcButton("transfer", label="Transfer", emoji="\U0001f91d", row=1),
+            VcButton("permit", label="Permit", emoji="\u2705", row=2),
+            VcButton("reject", label="Reject", emoji="\U0001f44b", row=2),
+            VcButton("ban", label="Ban", emoji="\U0001f6ab", row=2),
+            VcButton("unban", label="Unban", emoji="\u267b\ufe0f", row=2),
+            VcButton("stats", label="My hours", emoji="\U0001f4ca", row=3),
+            VcButton("lb", label="Leaderboard", emoji="\U0001f3c6", row=3),
+        ):
+            self.add_item(button)
+
+
 class Voice(commands.Cog):
     # Read by the channel gate in bot.py and by tools/automod.py: $vc is used
     # from the voice channel's own chat, so it works in every channel.
@@ -57,6 +135,9 @@ class Voice(commands.Cog):
         self.renames = {}   # channel id -> times it was renamed
         self.created = {}   # member id -> when their last room was made
         self.sweep.start()
+
+    async def cog_load(self):
+        self.bot.add_view(VoicePanel())
 
     def cog_unload(self):
         self.sweep.cancel()
@@ -119,6 +200,7 @@ class Voice(commands.Cog):
         ]))
         if guild.me and guild.me.display_avatar:
             embed.set_thumbnail(url=guild.me.display_avatar.url)
+        embed.set_footer(text="Or use the buttons below.")
         return embed
 
     # ------------------------------------------------------ rooms: events
@@ -293,7 +375,7 @@ class Voice(commands.Cog):
         if member:
             await self.show_stats(ctx, member)
         else:
-            await ctx.send(embed=self.panel(ctx.guild, ctx.prefix))
+            await ctx.send(embed=self.panel(ctx.guild, ctx.prefix), view=VoicePanel())
 
     @vc.command(name="lock")
     @commands.bot_has_permissions(manage_roles=True)
@@ -553,7 +635,7 @@ class Voice(commands.Cog):
                                                     reason="Voice setup")
         self.db.set_vc_setting(guild.id, "create_channel", join.id)
         if info:
-            await info.send(embed=self.panel(guild, ctx.prefix))
+            await info.send(embed=self.panel(guild, ctx.prefix), view=VoicePanel())
         await ctx.send(
             f"Voice is set up. Joining {join.mention} makes a channel"
             + (f" in **{category.name}**" if category else "") + "."
@@ -565,7 +647,7 @@ class Voice(commands.Cog):
     @commands.has_permissions(manage_guild=True)
     async def vc_panel(self, ctx):
         """Post the list of $vc commands here."""
-        await ctx.send(embed=self.panel(ctx.guild, ctx.prefix))
+        await ctx.send(embed=self.panel(ctx.guild, ctx.prefix), view=VoicePanel())
 
     @vc.command(name="reset")
     @commands.has_permissions(manage_guild=True)

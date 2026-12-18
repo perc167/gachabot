@@ -16,6 +16,7 @@ The commands are only re-sent to Discord when they change (a checksum is
 kept), since every deploy restarts the bot.
 """
 import asyncio
+import copy
 import inspect
 import json
 import logging
@@ -314,14 +315,31 @@ def notify(bot, event: str, ctx):
 
 async def run(interaction: discord.Interaction, command, options: list, values: list):
     """Run a $ command for a slash command, exactly as typing it would."""
-    bot = interaction.client
     await interaction.response.defer(thinking=True)
     ctx = await SlashContext.from_interaction(interaction)
+    await execute(ctx, command, build_args(options, values))
+
+
+async def press(interaction: discord.Interaction, command, text: str):
+    """Run a $ command for a button, menu or pop-up, answering only whoever
+    used it. `text` is what would have been typed after the command's name."""
+    await interaction.response.defer(thinking=True, ephemeral=True)
+    # Built by hand: from_interaction only takes slash commands. The message
+    # is the one the button is on, so its author is swapped for the presser.
+    message = copy.copy(interaction.message)
+    message.author = interaction.user
+    ctx = SlashContext(message=message, bot=interaction.client,
+                       view=StringView(""), interaction=interaction)
+    await execute(ctx, command, text)
+
+
+async def execute(ctx, command, text: str):
+    bot, interaction = ctx.bot, ctx.interaction
     ctx.command = command
     ctx.invoked_with = command.name
     ctx.prefix = (bot.db.get_prefix(interaction.guild_id) if interaction.guild_id else None) \
         or config.PREFIX
-    ctx.view = StringView(build_args(options, values))
+    ctx.view = StringView(text)
     ctx.message = MessageStandIn(ctx.message, ctx)
     error = None
     try:
@@ -337,7 +355,7 @@ async def run(interaction: discord.Interaction, command, options: list, values: 
         else:
             notify(bot, "command_completion", ctx)
     except Exception:
-        log.exception("slash /%s failed", command.qualified_name)
+        log.exception("%s failed from an interaction", command.qualified_name)
         if not ctx.sent:
             await ctx.send("Something broke running that. Check the bot logs.")
     if ctx.sent:

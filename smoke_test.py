@@ -1340,6 +1340,79 @@ async def main():
     await vcog.on_voice_state_update(music, NS(channel=bot_last), NS(channel=None))
     check("a bot leaving an empty room deletes it", 9103 in deleted and db.temp_vc(9103) is None)
 
+    # The panel's buttons run the $vc command they're named after, as whoever
+    # pressed them rather than as Paper, whose message they're on.
+    vc_buttons = vo.VoicePanel().children
+    check("the voice panel survives a restart, and every button has its $vc command",
+          vo.VoicePanel().is_persistent()
+          and all(b.get_command(f"vc {x.action}") for x in vc_buttons))
+
+    class VcResponse(FakeResponse):
+        modal = view = None
+        async def defer(self, **kw):
+            self.done, self.deferred = True, kw
+        async def send_modal(self, modal):
+            self.modal = modal
+        async def send_message(self, content, *, view, ephemeral):
+            self.view = view
+
+    edits, perms = [], []
+    async def vc_edit(**kw):
+        edits.append(kw)
+    async def vc_set_permissions(target, overwrite=None):
+        perms.append((target, overwrite))
+    everyone = NS(id=1)
+    pguild = NS(id=VG, default_role=everyone, me=NS(id=77))
+    mine = NS(id=9104, mention="<#9104>", members=[], overwrites={}, edit=vc_edit,
+              overwrites_for=lambda _t: discord.PermissionOverwrite(),
+              set_permissions=vc_set_permissions)
+    db.add_temp_vc(VG, 9104, ALICE)
+
+    def vc_press(user_id):
+        it = FakeInteraction(None)
+        it.response, it.guild, it.guild_id = VcResponse(), pguild, VG
+        it.app_permissions = discord.Permissions.all()
+        it.user = NS(id=user_id, voice=NS(channel=mine),
+                     guild_permissions=discord.Permissions.none())
+        it.channel = NS(id=55, guild=pguild, type=discord.ChannelType.text)
+        it.message = NS(author=NS(id=77, voice=None), guild=pguild, channel=it.channel,
+                        content="", mentions=[], attachments=[],
+                        _state=b._connection)
+        return it
+
+    by_action = {x.action: x for x in vc_buttons}
+    pressed = vc_press(ALICE)
+    await by_action["lock"].callback(pressed)
+    check("the Lock button locks the presser's room and tells only them",
+          len(perms) == 1 and perms[0][0] is everyone and perms[0][1].connect is False
+          and pressed.response.deferred.get("ephemeral")
+          and "is locked" in pressed.followup.sent[0][0], str(pressed.followup.sent))
+    stranger = vc_press(BOB)
+    await by_action["hide"].callback(stranger)
+    check("someone else's press changes nothing", len(perms) == 1
+          and "can do that" in stranger.followup.sent[0][0], str(stranger.followup.sent))
+    asked = vc_press(ALICE)
+    await by_action["rename"].callback(asked)
+    asked.response.modal.field._value = "late night chill"
+    typed = vc_press(ALICE)
+    await asked.response.modal.on_submit(typed)
+    check("Rename asks for the name, then uses all of it",
+          edits == [{"name": "late night chill"}], str((edits, typed.followup.sent)))
+    picking = vc_press(ALICE)
+    await by_action["ban"].callback(picking)
+    check("Ban asks who with a member menu",
+          isinstance(picking.response.view.children[0], discord.ui.UserSelect))
+    # A real Member with a real-length id: the $ parser insists on both.
+    friend = discord.Member.__new__(discord.Member)
+    friend._user, friend.nick = discord.Object(880000000000000012), "Bob"
+    pguild.get_member = lambda uid: friend if uid == friend.id else None
+    chose = vc_press(ALICE)
+    # Run by its text, since a menu's values only exist inside a real press.
+    await vo.run_vc(chose, f"permit <@{friend.id}>")
+    check("a picked member reaches the command", len(perms) == 2 and perms[1][0] is friend
+          and "Bob" in chose.followup.sent[0][0], str(chose.followup.sent))
+    db.remove_temp_vc(9104)
+
     # top.gg votes: a banked karuda reward, and a weekly draw from every vote.
     from cogs import votes as vt
     voter = b.get_cog("Votes")

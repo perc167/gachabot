@@ -40,6 +40,7 @@ from discord.ext import commands
 
 import billing
 import config
+from cogs.voice import VoicePanel
 
 GUIDES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                       "data", "guides")
@@ -411,7 +412,8 @@ class Build:
                     f"`{p}vc rename <name>` · `{p}vc limit <number>`\n"
                     f"`{p}vc permit @someone` · `{p}vc ban @someone`\n"
                     f"`{p}vc claim` takes over a room its owner left."
-                    " The room goes away when everyone leaves.")
+                    " The room goes away when everyone leaves.",
+                    view=VoicePanel())
             except discord.HTTPException:
                 pass
 
