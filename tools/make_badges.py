@@ -1,4 +1,4 @@
-"""Draws the badge icons: a shape per material, a treatment per tier, her face on every one.
+"""Draws the badge icons: a shape per material, a treatment per tier, the deck on every one.
 
     python tools/make_badges.py
 
@@ -17,10 +17,8 @@ actually shows an emoji at:
   III adds studs at its points, IV adds a spiked halo behind it, and the
   metal brightens a little as it climbs.
 
-  The face says whose bot it is. assets/avatar.png is cropped to her head,
-  washed towards the badge's own metal and set inside the shape. A grey
-  relief was tried first and lost her: at 32 pixels a monochrome stamp of a
-  face is a smear, while a tinted picture is still recognisably her.
+  The deck of paper says whose bot it is, washed towards the badge's own
+  metal and set inside the shape.
 
 Everything is drawn at 4x and scaled down, because Pillow's polygon fill has
 no antialiasing.
@@ -40,19 +38,9 @@ import perks  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(ROOT, "assets", "badges")
-AVATAR = os.path.join(ROOT, "assets", "avatar.png")
 
 SIZE = 128
 SCALE = 4
-
-# Where her face is in the avatar, as fractions of its width and height, and
-# how wide a square to take around it. Measured from the art rather than
-# guessed: centring on the head instead put her eyes at the edge of the
-# shape and filled the middle with hair.
-FACE_CENTRE = (0.55, 0.42)
-# Wider than the head, because a shape only shows the middle of the square:
-# a crop sized to the head alone ends up as one eye and a lot of hair.
-FACE_WIDTH = 0.92
 
 COLOURS = {
     "paper": "#E8E2D4",
@@ -172,11 +160,8 @@ head_art.cache = {}
 
 
 def tinted(art, colour, level: int):
-    """Her face pulled towards this badge's metal, more so at low levels.
-
-    Not a grey relief: a monochrome stamp of her at emoji size is a smear.
-    Keeping the picture and washing it towards the material keeps her a
-    face while the badge stays obviously paper, gold or emerald.
+    """The deck pulled towards this badge's metal, more so at low levels, so
+    the badge stays obviously paper, gold or emerald.
     """
     wash = Image.new("RGB", art.size, shade(colour, 0.06 - 0.015 * level))
     return Image.blend(art, wash, 0.46 - 0.03 * level)
@@ -235,8 +220,6 @@ def draw_badge(key: str, level: int) -> Image.Image:
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    if not os.path.exists(AVATAR):
-        print(f"no avatar at {AVATAR}; the badges will be bare shapes")
 
     # The single-icon run left paper.png beside paper1.png, and the bot
     # uploads whatever it finds.
