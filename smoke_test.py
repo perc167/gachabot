@@ -1340,6 +1340,31 @@ async def main():
     await vcog.on_voice_state_update(music, NS(channel=bot_last), NS(channel=None))
     check("a bot leaving an empty room deletes it", 9103 in deleted and db.temp_vc(9103) is None)
 
+    # A new room gets the panel in its own chat; one nobody reached doesn't.
+    posted = []
+    async def post_panel(**kw):
+        posted.append(kw)
+    async def new_room(*_a, **_kw):
+        return NS(id=9105, members=[], send=post_panel, delete=gone)
+    async def gone(reason=None):
+        deleted.append(9105)
+    async def moved(_channel):
+        pass
+    async def left(_channel):
+        raise discord.HTTPException(NS(status=400, reason="not in voice"), "not in voice")
+    class Who(NS):
+        __hash__ = object.__hash__   # permission overwrites are keyed by person
+    rguild = NS(id=VG, me=Who(display_avatar=None), get_channel=lambda _id: None,
+                create_voice_channel=new_room)
+    await vcog.make_room(Who(id=880101, display_name="Al", guild=rguild, move_to=moved))
+    check("a new room opens with the panel and its buttons in its chat",
+          len(posted) == 1 and isinstance(posted[0]["view"], vo.VoicePanel)
+          and posted[0]["embed"].title == "Voice" and db.temp_vc(9105) is not None)
+    db.remove_temp_vc(9105)
+    await vcog.make_room(Who(id=880102, display_name="Bo", guild=rguild, move_to=left))
+    check("no panel for a room its owner left before it was ready",
+          len(posted) == 1 and 9105 in deleted and db.temp_vc(9105) is None)
+
     # The panel's buttons run the $vc command they're named after, as whoever
     # pressed them rather than as Paper, whose message they're on.
     vc_buttons = vo.VoicePanel().children

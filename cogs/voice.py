@@ -10,7 +10,7 @@ Separately, every minute anyone spends in any voice channel (bar the AFK
 one) is counted, for `$vc stats`, a leaderboard, and roles handed out at so
 many hours.
 
-The panel carries buttons for all of it, for people who'd rather not type.
+The panel is posted in each new room's own chat. It carries buttons for all of it, for people who'd rather not type.
 Each one runs the $vc command it's named after, so the two can't disagree.
 
 A session is saved when it starts, so a restart doesn't lose it. If the bot
@@ -240,6 +240,13 @@ class Voice(commands.Cog):
         except discord.HTTPException:
             # They left before the room was ready.
             await self.remove_room(channel)
+            return
+        prefix = self.db.get_prefix(guild.id) or config.PREFIX
+        try:
+            await channel.send(embed=self.panel(guild, prefix), view=VoicePanel())
+        except discord.HTTPException as exc:
+            # The room works without it, so it stays.
+            log.warning("couldn't post the panel in a room in %s: %s", guild.id, exc)
 
     async def remove_room(self, channel):
         """Delete a room. Its record goes only once the room has, so a
