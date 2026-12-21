@@ -318,7 +318,7 @@ class GachaBot(commands.Bot):
             log.exception("could not load the extra art")
 
     async def _seed_values(self):
-        """Re-price the roster when what a character is worth has changed.
+        """Add new roster characters and re-rank and re-price the rest.
 
         Stamped like the art: it reads the file on every boot and gives up
         when it has not moved, because the alternative is rewriting a
@@ -334,17 +334,13 @@ class GachaBot(commands.Bot):
             return
         try:
             def apply():
-                with open(path, encoding="utf-8") as handle:
-                    roster = json.load(handle)
-                return self.db.set_values(
-                    [(record.get("base_karuda"), record["name"],
-                      record.get("series") or "") for record in roster
-                     if record.get("base_karuda")])
+                return self.db.sync_roster(utils.iter_roster(path))
 
-            moved = await asyncio.to_thread(apply)
+            added, moved = await asyncio.to_thread(apply)
             self.db.set_pref(0, "value_stamp", stamp)
-            if moved:
-                log.info("re-priced %s characters", f"{moved:,}")
+            if added or moved:
+                log.info("roster sync: %s new, %s re-ranked",
+                         f"{added:,}", f"{moved:,}")
         except Exception:  # noqa: BLE001 - a price is not a reason to die
             log.exception("could not re-price the roster")
 

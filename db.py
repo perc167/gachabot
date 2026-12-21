@@ -2241,29 +2241,45 @@ class Database:
         ).fetchone()["c"]
         return (grown, young, unknown)
 
-    def set_values(self, rows) -> int:
-        """Re-price characters from the roster, as (worth, name, series).
+    def sync_roster(self, records) -> tuple:
+        """Bring a running bot's pool in line with the roster file.
 
         Needed because _seed_pool gives up the moment the pool has anybody
         in it - which is right, nobody wants a hundred thousand rows
-        rewritten every boot - but it also means editing what a character is
-        worth in data/characters.json never reached a bot that was already
-        running. The values just sat in the file.
+        rewritten every boot - but it also meant characters added to
+        data/characters.json, and any change to their ranks or worth, never
+        reached a bot that was already running. They just sat in the file.
 
-        Returns how many actually moved, so a boot that changes nothing
-        says nothing.
+        Newcomers are inserted; everyone else only has their worth and ranks
+        moved, so art and names somebody fixed by hand are left alone.
+        Returns (added, moved), so a boot that changes nothing says nothing.
         """
-        rows = [(int(worth), name, series) for worth, name, series in rows
-                if worth and int(worth) > 0]
+        existing = {
+            (row["name"], row["series"])
+            for row in self.conn.execute(
+                "SELECT name, series FROM characters WHERE guild_id = 0")
+        }
+        fresh, rows = [], []
+        for record in records:
+            key = (record["name"], record.get("series") or "")
+            if key not in existing:
+                fresh.append(record)
+            elif record.get("base_karuda"):
+                worth = int(record["base_karuda"])
+                like = int(record.get("like_rank") or 0)
+                claim = int(record.get("claim_rank") or 0)
+                rows.append((worth, like, claim, *key, worth, like, claim))
+        added = self.import_characters(fresh)["inserted"] if fresh else 0
         if not rows:
-            return 0
+            return added, 0
         with self.conn:
             cur = self.conn.executemany(
-                "UPDATE characters SET base_karuda = ?"
+                "UPDATE characters SET base_karuda = ?, like_rank = ?,"
+                " claim_rank = ?"
                 " WHERE name = ? AND series = ? AND guild_id = 0"
-                "   AND base_karuda != ?",
-                [(worth, name, series, worth) for worth, name, series in rows])
-        return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                "   AND (base_karuda != ? OR like_rank != ? OR claim_rank != ?)",
+                rows)
+        return added, cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
 
     def claims_in(self, guild_id: int) -> list:
         """Every claim on this server, as (user_id, character_id)."""

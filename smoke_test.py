@@ -1711,6 +1711,14 @@ async def main():
               for r in all_rows))
     check("claim rank differs from like rank for most",
           sum(1 for r in all_rows if r["claim_rank"] != r["like_rank"]) > len(all_rows) // 2)
+    # Levi used to be #2 liked and #73 claimed. The two ranks describe one
+    # character's fame, so they stay within a small ratio of each other
+    # (plus a few places for the ranks at the very top).
+    far = [r for r in all_rows
+           if max(r["like_rank"], r["claim_rank"])
+           > min(r["like_rank"], r["claim_rank"]) * config.LIKE_RANK_SPREAD * 1.25 + 3]
+    check("like rank stays close to claim rank", not far,
+          str([(r["name"], r["like_rank"], r["claim_rank"]) for r in far[:3]]))
     check("karuda spans the intended 20..1300 range",
           min(r["base_karuda"] for r in all_rows) == 20
           and max(r["base_karuda"] for r in all_rows) == 1300,
@@ -3299,9 +3307,11 @@ async def main():
     utils.rerank_roster(sample)
     ranked = {r["name"]: r for r in sample}
 
-    check("like_rank still follows raw favourites",
-          ranked["Famous Man"]["like_rank"] == 1,
-          str(ranked["Famous Man"]["like_rank"]))
+    # like_rank leans toward raw favourites but is held near claim_rank,
+    # so the better-known man never likes worse than he claims.
+    check("like_rank leans toward raw favourites",
+          ranked["Famous Man"]["like_rank"] <= ranked["Famous Man"]["claim_rank"],
+          f'{ranked["Famous Man"]["like_rank"]} vs {ranked["Famous Man"]["claim_rank"]}')
     check("claim_rank does not",
           ranked["Famous Woman"]["claim_rank"] == 1,
           str(ranked["Famous Woman"]["claim_rank"]))
@@ -3699,17 +3709,31 @@ async def main():
         " base_karuda) VALUES (?,?,0,'',?)",
         [("Priced A", "Priced Series", 100), ("Priced B", "Priced Series", 60)])
     db.conn.commit()
-    moved = db.set_values([(900, "Priced A", "Priced Series"),
-                           (60, "Priced B", "Priced Series")])
+    def priced(name, worth, series="Priced Series", like=7, claim=8):
+        return {"name": name, "series": series, "image_url": "",
+                "base_karuda": worth, "like_rank": like, "claim_rank": claim}
+
+    db.conn.execute("UPDATE characters SET like_rank = 7, claim_rank = 8"
+                    " WHERE name = 'Priced B'")
+    db.conn.commit()
+    added, moved = db.sync_roster([priced("Priced A", 900),
+                                   priced("Priced B", 60)])
     check("only the characters whose price moved are written",
-          moved == 1, f"{moved} rows")
+          (added, moved) == (0, 1), f"{added} added, {moved} moved")
     check("the new price is what the card reads",
           db.conn.execute("SELECT base_karuda AS v FROM characters"
                           " WHERE name = 'Priced A'").fetchone()["v"] == 900)
     check("re-pricing the same values again does nothing",
-          db.set_values([(900, "Priced A", "Priced Series")]) == 0)
-    check("a character from another series is left alone",
-          db.set_values([(5, "Priced A", "Some Other Series")]) == 0)
+          db.sync_roster([priced("Priced A", 900)]) == (0, 0))
+    check("new ranks reach a running bot",
+          db.sync_roster([priced("Priced A", 900, like=3, claim=4)]) == (0, 1)
+          and tuple(db.conn.execute(
+              "SELECT like_rank, claim_rank FROM characters"
+              " WHERE name = 'Priced A'").fetchone()) == (3, 4))
+    check("a character new to the roster joins a running bot's pool",
+          db.sync_roster([priced("Priced C", 250)]) == (1, 0)
+          and db.conn.execute("SELECT base_karuda AS v FROM characters"
+                              " WHERE name = 'Priced C'").fetchone()["v"] == 250)
 
     # $wipeharems: every claim on one server freed at once.
     db.conn.executemany(

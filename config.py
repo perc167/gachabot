@@ -131,6 +131,13 @@ FOUNDER_CUTOFF = 0
 # twenty entirely.
 FEMALE_CLAIM_WEIGHT = 2.2
 
+# How far like_rank may stray from claim_rank, as a ratio. They used to be
+# two separate lists and drifted dozens of times apart; 1.25 lets a
+# well-known but less-wanted character like a little better than they claim
+# (and the reverse) without the two numbers ever disagreeing about who is
+# famous.
+LIKE_RANK_SPREAD = 1.25
+
 # The currency. Karuda are shards; every payout is measured in them.
 CURRENCY = "karuda"
 CURRENCY_TITLE = "Karuda"

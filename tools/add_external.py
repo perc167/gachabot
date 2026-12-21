@@ -21,6 +21,7 @@ Art is linked, never copied - the same arrangement the AniList roster uses.
 The images stay on each publisher's or wiki's own servers.
 """
 import argparse
+import csv
 import importlib.util
 import io
 import json
@@ -473,6 +474,59 @@ def source_limbuscompany() -> list:
                        LIMBUS_LEADS, LIMBUS_REST, "limbuscompany.fandom")
 
 
+# --------------------------------------------------------------------------
+# Pokemon. AniList only lists the species that had a real part in an anime,
+# so the rest come from PokeAPI's published data, with the official artwork.
+# PokeAPI's GraphQL endpoint is often down; the CSVs it is built from are
+# plain files on GitHub and always there.
+# --------------------------------------------------------------------------
+POKEAPI_CSV = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/"
+POKEMON_ART = ("https://raw.githubusercontent.com/PokeAPI/sprites/master/"
+               "sprites/pokemon/other/official-artwork/{}.png")
+# The first of each generation's three starter lines; each line is three
+# consecutive National Dex numbers.
+POKEMON_STARTERS = (1, 4, 7, 152, 155, 158, 252, 255, 258, 387, 390, 393,
+                    495, 498, 501, 650, 653, 656, 722, 725, 728, 810, 813,
+                    816, 906, 909, 912)
+
+
+def pokeapi_csv(name: str) -> list:
+    request = urllib.request.Request(POKEAPI_CSV + name + ".csv", headers={
+        "User-Agent": "gachabot-external/1.0"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        text = response.read().decode("utf-8")
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def source_pokemon(existing_names) -> list:
+    """Every Pokemon species, by its English name.
+
+    Anyone already in the roster under that name is skipped: the AniList
+    copy carries real favourites, which beats any tier set here. Legendaries,
+    mythicals and the starter lines are leads - the ones on the box art and
+    the ones everybody picked first - and the rest are secondary.
+    """
+    english = {row["pokemon_species_id"]: row["name"]
+               for row in pokeapi_csv("pokemon_species_names")
+               if row["local_language_id"] == "9"}
+    starters = {first + step for first in POKEMON_STARTERS for step in range(3)}
+    rows, skipped = [], 0
+    for species in pokeapi_csv("pokemon_species"):
+        number = int(species["id"])
+        name = english.get(species["id"])
+        if not name:
+            continue
+        if name.lower() in existing_names:
+            skipped += 1
+            continue
+        lead = (species["is_legendary"] == "1" or species["is_mythical"] == "1"
+                or number in starters)
+        rows.append(record(name, "Pokémon", POKEMON_ART.format(number),
+                           LEAD if lead else SECONDARY, "pokeapi"))
+    print(f"    {skipped} already in the roster under that name")
+    return rows
+
+
 SOURCES = {
     "avatar": source_avatar,
     "overwatch": source_overwatch,
@@ -484,6 +538,7 @@ SOURCES = {
     "discoelysium": source_discoelysium,
     "limbuscompany": source_limbuscompany,
     "genshin": source_genshin,
+    "pokemon": source_pokemon,
     "picks": source_picks,
 }
 
@@ -543,7 +598,7 @@ def main():
     added, refiled = [], 0
     for name in wanted:
         print(f"  {name}:")
-        fetched = (SOURCES[name](names) if name == "fortnite"
+        fetched = (SOURCES[name](names) if name in ("fortnite", "pokemon")
                    else SOURCES[name]())
         fresh, moved = [], 0
         for row in fetched:

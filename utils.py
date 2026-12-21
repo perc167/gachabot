@@ -343,8 +343,7 @@ def rerank_roster(rows) -> list:
     they will upvote.
     """
     rows.sort(key=lambda r: (-(r.get("favourites") or 0), r["name"]))
-    for position, row in enumerate(rows, 1):
-        row["like_rank"] = position
+    raw = {id(row): position for position, row in enumerate(rows, 1)}
 
     total = max(1, len(rows))
     by_want = sorted(
@@ -356,6 +355,22 @@ def rerank_roster(rows) -> list:
     for position, row in enumerate(by_want, 1):
         row["claim_rank"] = position
         row["base_karuda"] = value_for_rank(position, total)
+
+    # Ranked on raw favourites alone, like_rank sat miles from claim_rank:
+    # Levi was #2 liked and #73 claimed, and a pinned Yoruichi #1 claimed
+    # and #201 liked. Both ranks describe one character's popularity, so
+    # like_rank leans toward raw favourites but stays within
+    # LIKE_RANK_SPREAD of the claim rank.
+    spread = config.LIKE_RANK_SPREAD
+
+    def leaning(row):
+        claim = row["claim_rank"]
+        middle = (claim * raw[id(row)]) ** 0.5
+        return (min(claim * spread, max(claim / spread, middle)), claim)
+
+    for position, row in enumerate(sorted(rows, key=leaning), 1):
+        row["like_rank"] = position
+    rows.sort(key=lambda r: r["like_rank"])
     return rows
 
 
